@@ -49,6 +49,7 @@ def read_xiaohongshu_media(
     item_id: str | None = None, run_id: str | None = None,
     validate_remote: Callable[[], None] | None = None,
     platform_sessions=None,
+    models=None,
 ) -> dict[str, str]:
     """Return caption and actual video speech, or fail with a stable code.
 
@@ -57,7 +58,7 @@ def read_xiaohongshu_media(
     """
     return _read_captured_note(_capture_public_note(url, platform_sessions=platform_sessions), runtime_root,
         project_id=project_id, item_id=item_id, run_id=run_id,
-        validate_remote=validate_remote)
+        validate_remote=validate_remote, models=models)
 
 
 def _capture_public_note(url, *, platform_sessions=None):
@@ -88,7 +89,7 @@ def _capture_public_note(url, *, platform_sessions=None):
 
 
 def _read_captured_note(capture, runtime_root, *, project_id='default',
-                        item_id=None, run_id=None, validate_remote=None, allow_nonvideo=False):
+                        item_id=None, run_id=None, validate_remote=None, allow_nonvideo=False, models=None):
     canonical_url, title, description = capture.canonical_url, capture.title, capture.description
     content_kind, note = capture.content_kind, capture.note
     if content_kind != "video":
@@ -107,15 +108,15 @@ def _read_captured_note(capture, runtime_root, *, project_id='default',
     if not locator:
         raise ValueError("xiaohongshu_video_unavailable")
     _validate_video_locator(locator)
-    from .workspace_audio import _cloud_asr_selected
+    from .workspace_audio import _media_asr_selection
 
-    selected_cloud = _cloud_asr_selected(runtime_root)
+    provider, method = _media_asr_selection(runtime_root)
+    model_options = {} if models is None else {'models': models}
     speech = _download_and_transcribe(
         locator, canonical_url, runtime_root, title,
         project_id, item_id or "platform-xhs-" + uuid4().hex,
         run_id or "workspace-run-" + uuid4().hex,
-        "tokenhub-asr" if selected_cloud else "local-faster-whisper",
-        validate_remote,
+        provider, validate_remote, **model_options,
     )
     if not speech:
         raise ValueError("xiaohongshu_video_speech_unavailable")
@@ -132,9 +133,7 @@ def _read_captured_note(capture, runtime_root, *, project_id='default',
         "source_text": source_text,
         "title": title,
         "canonical_url": canonical_url,
-        "acquisition_method": (
-            "public_html_video_hy_asr" if selected_cloud else "public_html_video_local_asr"
-        ),
+        "acquisition_method": "public_html_video_" + method,
         "content_kind": "video",
     }
 
@@ -179,7 +178,10 @@ def _download_and_transcribe(
     locator: str, canonical_url: str, runtime_root: Path, title: str,
     project_id: str, item_id: str, run_id: str, expected_provider: str,
     validate_remote: Callable[[], None] | None = None,
+    *, models=None,
 ) -> str:
+    from .workspace_audio import _linked_media_asr_error
+
     # The existing binary adapter vets public IPs on each hop, restricts hosts,
     # and streams into a size-bounded temporary file. No CDN URL is persisted.
     temporary_parent = Path(runtime_root) / "workspace" / "media-tmp"
@@ -207,15 +209,20 @@ def _download_and_transcribe(
         try:
             from .workspace_audio import _transcribe_output
 
+            model_options = {} if models is None else {'models': models}
             output = _transcribe_output(
                 downloaded.path, runtime_root, project_id, item_id, run_id,
                 source_type="video", max_duration_seconds=_MAX_AUDIO_MS / 1000,
-                expected_provider=expected_provider, validate_remote=validate_remote,
+                expected_provider=expected_provider, validate_remote=validate_remote, **model_options,
             )
         except ValueError as error:
+            reason = _linked_media_asr_error(error)
+            if reason is not None:
+                raise ValueError(reason) from None
             if str(error) == "asr_unavailable":
                 raise ValueError("xiaohongshu_asr_unavailable") from error
-            if str(error) == "remote_processing_target_changed":
+            if str(error) in {'remote_processing_target_changed', 'private_source_remote_blocked',
+                              'private_project_remote_blocked'}:
                 raise
             raise ValueError("xiaohongshu_video_transcription_failed") from error
         except Exception as error:

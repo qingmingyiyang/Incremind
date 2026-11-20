@@ -14,6 +14,7 @@ class StrengthInput:
     score: float | None = None
     updated_at: datetime | None = None
     now: datetime | None = None
+    agent_count: int = 0
 
 
 @dataclass(frozen=True)

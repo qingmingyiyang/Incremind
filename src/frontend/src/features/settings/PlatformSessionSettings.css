@@ -3,3 +3,6 @@
 .platform-session-qr{display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin:16px 0;font:13px var(--sans);color:var(--ink2)}
 .platform-session-qr img{max-width:100%;height:auto;object-fit:contain}
 .platform-session-file{flex-wrap:wrap;margin-top:16px}
+.platform-session-command{display:flex;align-items:flex-end;gap:12px;margin-bottom:16px}
+.settings-page .platform-session-command label{flex:1;min-width:0;margin-bottom:0}
+.settings-page .platform-session-command input{font-family:var(--mono);width:100%;min-width:0}

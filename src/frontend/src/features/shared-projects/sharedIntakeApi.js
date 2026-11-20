@@ -1,6 +1,6 @@
 import { productFetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 import { sharedInspirationResult } from './sharedInspirationCommands';
 
 async function request(command, send, signal) {

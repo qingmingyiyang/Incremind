@@ -5,4 +5,5 @@
 .ui-cited-answer .ui-citation-temporal{color:var(--muted)}
 .ui-cited-answer .ui-unverified-claim{color:var(--muted);font:12px var(--sans)}
 .ui-cited-answer sup.ui-citation-external a{display:inline;white-space:normal}
+.ui-cited-answer sup.ui-citation-validity a,.ui-cited-answer sup.ui-citation-validity button{display:inline;white-space:normal;overflow-wrap:anywhere}
 .ui-cited-answer .ui-citation-domain{font:11px var(--mono);color:var(--muted);overflow-wrap:anywhere}

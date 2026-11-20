@@ -35,10 +35,13 @@ async function start() {
   }
   throw new Error('Attachment HTTP server did not start: ' + output);
 }
-async function stop() {
+async function stop(abrupt = false) {
   if (server && server.exitCode === null) {
-    await fetch(base + '/test/server/stop', { method: 'POST' });
-    await new Promise(resolve => server.once('exit', resolve));
+    const exited = new Promise(resolve => server.once('exit', resolve));
+    if (abrupt) await fetch(base + '/test/server/stop', { method: 'POST' });
+    else server.stdin.end();
+    await exited;
+    expect(server.exitCode).toBe(0);
   }
 }
 beforeAll(async () => { await start(); globalThis.electronAPI = { backendBaseUrl: base }; globalThis.FormData = NativeFormData; globalThis.fetch = nativeFetch; }, 70000);
@@ -82,7 +85,7 @@ it('reuses the uploaded single attachment after an actual server disconnect', as
   writeFileSync(signal, 'disconnect');
   await compose('整理成纪要', 1);
   await waitFor(() => expect(requests().slice(before).filter(row => row.body)).toHaveLength(1), { timeout: 20000 });
-  await stop();
+  await stop(true);
   unlinkSync(signal);
   await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled(), { timeout: 20000 });
   await start();

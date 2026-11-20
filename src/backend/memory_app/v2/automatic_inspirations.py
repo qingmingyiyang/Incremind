@@ -22,7 +22,7 @@ from .inspiration_extraction import (
 )
 from .insights import insight_view
 from .outcomes import hidden_outcome_ids
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .privacy import egress_allowed, is_private_project
 from .projects import scene_of
 
@@ -31,7 +31,7 @@ SETTINGS_COLLECTION = 'v2_inspiration_settings'
 SETTINGS_KEY = 'daily'
 JOBS_COLLECTION = 'v2_automatic_inspiration_jobs'
 SEEN_COLLECTION = 'v2_automatic_inspiration_seen'
-POLICY = '@1'
+POLICY = PINNED_VERSIONS['inspiration_schedule']['version']
 _LOGGER = logging.getLogger(__name__)
 _MESSAGES = {
     'no_eligible_materials': '暂无可提炼资料', 'no_insights': '本次未提炼出新观点',

@@ -89,3 +89,11 @@ def test_route_intent(text, has_files, expected):
     from backend.memory_app.v2.intent import route_intent
 
     assert route_intent(text, has_files) == expected
+
+
+def test_intent_compatibility_reuses_the_pure_policy_functions():
+    from backend.memory_app.v2 import intent
+    from backend.memory_app.v2.policies import intent as policy_intent
+
+    for name in ("scope_tag_match", "format_scope_tag", "parse_scope_tag", "route_intent"):
+        assert getattr(intent, name) is getattr(policy_intent, name)

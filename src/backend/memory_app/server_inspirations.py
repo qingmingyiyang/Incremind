@@ -17,7 +17,7 @@ from core.storage_provider import (
 )
 from core.storage_provider.sqlite_uow import SQLiteUnitOfWorkError
 from .server_jobs import retain_until_finished
-from .v2.policies import get
+from .v2.policies import PINNED_VERSIONS, get
 from .v2.server_users import USERS
 
 
@@ -75,7 +75,7 @@ def _existing_records(root, namespace):
 
 def _due_in_existing_space(root, namespace, now):
     from .v2.automatic_inspirations import SETTINGS_COLLECTION, SETTINGS_KEY, JOBS_COLLECTION
-    policy = get('inspiration_schedule', version='@1')
+    policy = get('inspiration_schedule', version=PINNED_VERSIONS['inspiration_schedule']['version'])
     records = _existing_records(root, namespace)
     if records is None:
         return False

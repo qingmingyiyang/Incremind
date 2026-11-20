@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
 from ..structured_generation import AskOutput
+from .policies import PINNED_VERSIONS
 from .policies.compose import evidence_contract_version
 
 DERIVED_NOTES = '确定日期计算（程序派生注释，不是原文；只解释以上资料，不提供额外事实）：'
@@ -357,7 +358,9 @@ def build_evidence_catalog(chosen, *, compose_version=None):
         # 原版依旧用真实候选计算日期，但注入的基础排版不再复制正文。
         def framing(rows, *, operation=None):
             return _source_texts([{**row, 'excerpt': ''} for row in rows])
-        formatted = get('compose', version='@34' if compose_version in {'@34', '@35', '@36'} else '@16')(framing, [source], operation='sources')[0]
+        formatted = get('compose', version=(PINNED_VERSIONS['compose_sources']['version']
+            if compose_version in {'@34', '@35', '@36'} else PINNED_VERSIONS['compose_legacy_sources']['version']))(
+                framing, [source], operation='sources')[0]
         formatted = formatted.replace('[1]', f'[{number}]', 1)
         metadata = {'source_number': number, 'framing_before': formatted, 'framing_after': '',
                     'windows': [[window.start, window.end] for window in windows]}
@@ -975,7 +978,7 @@ def inspect_first_fact_draft(output, catalog, *, chosen, question, _calendar_val
             seen_notes.add(note.source_number)
         grounded_statement_text(statement, units)
     calendar_validate = _calendar_validate or validate_calendar_statements_v1
-    soft = get('compose', version='@25')(None, operation='first_fact_error_codes')
+    soft = get('compose', version=PINNED_VERSIONS['compose_first_fact_errors']['version'])(None, operation='first_fact_error_codes')
     diagnostics = [{'fact_index': index, 'status': 'valid', 'error_codes': []}
         for index in range(1, len(value.facts) + 1)]
     def diagnose(index, operation):
@@ -1290,7 +1293,7 @@ def grounded_output_minimum(catalog, *, compose_version='@20', review_queue=None
             shell['excluded_facts'] = []
         if compose_version == '@32':
             from .policies import get
-            queue = review_queue if review_queue is not None else get('compose', version='@32')(
+            queue = review_queue if review_queue is not None else get('compose', version=PINNED_VERSIONS['compose_review']['version'])(
                 None, operation='review_queue', catalog=catalog)
             shell['review_dispositions'] = [{'item_ids': [row['item_id'] for row in queue['items']],
                 'action': 'exclude', 'statement_indices': [], 'reason': 'x'}] if queue['items'] else []
@@ -1353,7 +1356,7 @@ def review_output_minimum(catalog, first_output, *, chosen, question):
     from .policies.date_grounding import build_date_ref_catalog
     raw, _, diagnostics = inspect_referenced_first_draft(first_output, catalog, chosen=chosen,
         question=question, compose_version='@32')
-    queue = get('compose', version='@32')(None, operation='review_queue', catalog=catalog,
+    queue = get('compose', version=PINNED_VERSIONS['compose_review']['version'])(None, operation='review_queue', catalog=catalog,
         first_output=raw.model_dump(), diagnostics=diagnostics, date_refs=build_date_ref_catalog(catalog, chosen))
     return grounded_output_minimum(catalog, compose_version='@32', review_queue=queue)
 
@@ -1376,7 +1379,7 @@ def reviewed_reconstructed_answer(output, catalog, first_output, *, chosen, ques
     raw, _, diagnostics = inspect_referenced_first_draft(first_output, catalog, chosen=chosen,
         question=question, compose_version='@32')
     from .policies.date_grounding import build_date_ref_catalog
-    queue = get('compose', version='@32')(None, operation='review_queue', catalog=catalog,
+    queue = get('compose', version=PINNED_VERSIONS['compose_review']['version'])(None, operation='review_queue', catalog=catalog,
         first_output=raw.model_dump(), diagnostics=diagnostics, date_refs=build_date_ref_catalog(catalog, chosen))
     items = {row['item_id']: row for row in queue['items']}
     units = {unit['id']: unit for unit in catalog['units']}
@@ -1405,7 +1408,7 @@ def reviewed_reconstructed_answer(output, catalog, first_output, *, chosen, ques
                 raise ValueError('review_inclusion_statement_not_supported')
     if len(set(seen)) != len(seen) or set(seen) != set(items):
         raise ValueError('review_item_coverage_invalid')
-    render = get('compose', version='@32')(None, operation='stance_render', question=question)
+    render = get('compose', version=PINNED_VERSIONS['compose_review']['version'])(None, operation='stance_render', question=question)
     prefixes = render['prefixes']
     statements = []
     for statement in value.statements:
@@ -1419,7 +1422,7 @@ def reviewed_reconstructed_answer(output, catalog, first_output, *, chosen, ques
                 raise ValueError('modal_source_clause_invalid')
             import re
             unit = units[anchor.unit_id]
-            local = get('compose', version='@32')(None, operation='modal_clauses', text=unit['text'])
+            local = get('compose', version=PINNED_VERSIONS['compose_review']['version'])(None, operation='modal_clauses', text=unit['text'])
             starts, ends = {row['span'][0] for row in local}, {row['span'][1] for row in local}
             # 完整连续引文可覆盖多个相邻分句，避免名词并列被拆分后没有合法引用方式。
             occurrences = [match.span() for match in re.finditer(re.escape(anchor.quote), unit['text'])
@@ -1435,7 +1438,7 @@ def reviewed_reconstructed_answer(output, catalog, first_output, *, chosen, ques
             if evidence.role != 'support' or evidence.unit_id not in units:
                 continue
             unit = units[evidence.unit_id]
-            supported_clauses = [clause for clause in get('compose', version='@32')(
+            supported_clauses = [clause for clause in get('compose', version=PINNED_VERSIONS['compose_review']['version'])(
                 None, operation='modal_clauses', text=unit['text']) if _revision_evidence_covers(evidence, unit, clause['span'], whole=True)]
             if not supported_clauses or not any((evidence.unit_id, *clause['span']) in anchored_spans for clause in supported_clauses):
                 raise ValueError('modal_support_clause_unreviewed')

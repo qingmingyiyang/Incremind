@@ -1,4 +1,4 @@
-"""Body-free desktop connection instructions; no client configuration is written."""
+# 外部客户端的连接说明、空间偏好与快照入口。连接说明由本机读取，偏好由原仓储写入。
 import json
 from pathlib import Path
 import re
@@ -13,6 +13,85 @@ from ..workspace_contracts import _project
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
 _VERSION = 'mcp-connection@1'
+
+
+class ExternalSettingsRoutes:
+    def __init__(self, application, records, workspace):
+        self.application = application
+        self.records = records
+        self.workspace = workspace
+
+    def read(self):
+        from .external_agent_settings import ExternalAgentSettingsError, external_agent_settings
+        from .external_proxy_settings import ExternalProxySettingsError, external_proxy_settings
+
+        records = self.records
+        try:
+            external = external_agent_settings(records)
+        except ExternalAgentSettingsError:
+            raise HTTPException(503, 'external_agent_settings_invalid') from None
+        try:
+            proxy = external_proxy_settings(records)
+        except ExternalProxySettingsError:
+            raise HTTPException(503, 'external_proxy_settings_invalid') from None
+        return external, proxy
+
+    def install(self, router):
+        from fastapi import Query, Request
+        from core.storage_provider import SQLiteUnitOfWorkConflict
+        from ..workspace_contracts import _json
+        from .external_agent_settings import ExternalAgentSettingsError, replace_external_agent_settings
+        from .external_proxy_settings import ExternalProxySettingsError, replace_external_proxy_settings
+
+        application, records, workspace = self.application, self.records, self.workspace
+
+        @router.patch('/external-proxy')
+        async def settings_external_proxy(request: Request):
+            body = await _json(request)
+            if set(body) != {'record_conversations','expected_revision'}:
+                raise HTTPException(400, 'external_proxy_settings_invalid')
+            revision = body.pop('expected_revision')
+            try:
+                return replace_external_proxy_settings(records, body, expected_revision=revision)
+            except SQLiteUnitOfWorkConflict:
+                raise HTTPException(409, 'external_proxy_revision_conflict') from None
+            except ExternalProxySettingsError:
+                raise HTTPException(400, 'external_proxy_settings_invalid') from None
+
+        @router.get('/external-agent/connection')
+        async def settings_external_connection(request: Request, project_id: str = Query('default')):
+            return connection_metadata(request, project_id)
+
+        @router.post('/external-agent/snapshot')
+        async def settings_external_snapshot(request: Request):
+            from starlette.concurrency import run_in_threadpool
+            from .external_snapshot import generate_snapshot
+            from .external_agent_guard import ExternalAgentGuardError
+            from .external_context import ExternalContextError
+            body = await _json(request)
+            if (server_mode(request) or set(body) != {'client', 'project_id', 'budget'}
+                    or type(body['client']) is not str or body['client'] not in {'claude', 'codex'}
+                    or type(body['budget']) is not int or not 1 <= body['budget'] <= 12000):
+                raise HTTPException(400, 'external_snapshot_invalid')
+            project = _project(body['project_id'])
+            try:
+                return await run_in_threadpool(generate_snapshot, application, workspace,
+                    client=body['client'], project_id=project, budget=body['budget'])
+            except (ExternalAgentGuardError, ExternalContextError) as error:
+                raise HTTPException(409, str(error)) from None
+
+        @router.patch('/external-agent')
+        async def settings_external_agent(request: Request):
+            body = await _json(request)
+            if set(body) != {'allow_remote', 'include_profile', 'daily_limit', 'clients', 'expected_revision'}:
+                raise HTTPException(400, 'external_agent_settings_invalid')
+            revision = body.pop('expected_revision')
+            try:
+                return replace_external_agent_settings(records, body, expected_revision=revision)
+            except SQLiteUnitOfWorkConflict:
+                raise HTTPException(409, 'external_agent_revision_conflict') from None
+            except ExternalAgentSettingsError:
+                raise HTTPException(400, 'external_agent_settings_invalid') from None
 
 
 def _command(client, executable, source, backend, shell, *, adapter=None):

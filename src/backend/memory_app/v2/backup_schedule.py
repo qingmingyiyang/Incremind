@@ -1,14 +1,14 @@
 from datetime import datetime, timezone
 
 from core.storage_provider import SQLiteUnitOfWorkConflict
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 SETTINGS = 'v2_backup_settings'
 KEY = 'schedule'
 JOBS = 'v2_backup_jobs'
 COMMANDS = 'v2_backup_schedule_commands'
-VERSION = '@1'
+VERSION = PINNED_VERSIONS['backup_schedule']['version']
 
 
 class BackupSchedule:

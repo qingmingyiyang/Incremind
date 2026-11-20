@@ -24,10 +24,7 @@ from core.storage_provider import SQLiteUnitOfWorkConflict
 from ..workspace_contracts import _json, _project, _now
 from ..model_config import ModelConfiguration, ModelConfigurationError
 from .privacy import is_private_project, privacy_revision, set_private_project_in_transaction
-from .external_agent_settings import ExternalAgentSettingsError, external_agent_settings, replace_external_agent_settings
 from .provider_store_settings import ProviderStoreSettings
-from .mcp_connection import connection_metadata
-from .external_proxy_settings import ExternalProxySettingsError, external_proxy_settings, replace_external_proxy_settings
 from .embedding_settings import EmbeddingSettings, EmbeddingSettingsError, vector_policy
 
 
@@ -197,7 +194,7 @@ def _integrity(runtime_root, records, documents, workspace):
     return {'ok': not problems, 'checked_at': _now(), 'problems': problems}
 
 
-def install_settings_routes(application, *, runtime_root, records, models, documents=None, workspace=None,
+def install_settings_routes(application, *, runtime_root, records, models, external, documents=None, workspace=None,
                             mutation_lock=None):
     from .asr_credentials import install_asr_credential_routes
     install_asr_credential_routes(application, records=records, runtime_root=runtime_root)
@@ -324,7 +321,7 @@ def install_settings_routes(application, *, runtime_root, records, models, docum
     @router.get("")
     async def settings_get(request: Request):
         if asr_endpoint is not None:
-            response = await asr_endpoint(application.state.container)
+            response = await asr_endpoint(application.state.container, request)
             asr = json.loads(response.body)
         else:
             # A minimal injected legacy app still reads the same core settings.
@@ -340,65 +337,13 @@ def install_settings_routes(application, *, runtime_root, records, models, docum
         if 'search' in public:
             public['search'] = {**public['search'], 'pricing':models.model_prices('search')}
         public['generation']['fast_model'] = models.fast_model()
-        try:
-            external = external_agent_settings(records)
-        except ExternalAgentSettingsError:
-            raise HTTPException(503, 'external_agent_settings_invalid') from None
-        try:
-            proxy = external_proxy_settings(records)
-        except ExternalProxySettingsError:
-            raise HTTPException(503, 'external_proxy_settings_invalid') from None
-        return {"model": {**public, "asr": asr}, "privacy": _privacy(records), "external_agent": external,
-            'external_proxy':proxy}
+        external_agent, proxy = external.read()
+        from .skills.sync import sync_settings
+        return {"model": {**public, "asr": asr}, "privacy": _privacy(records), "external_agent": external_agent,
+            'external_proxy':proxy, 'skill_sync': sync_settings(records,
+                getattr(application.state, 'device_registry', None), getattr(application.state, 'server_user_id', None))}
 
-    @router.patch('/external-proxy')
-    async def settings_external_proxy(request: Request):
-        body = await _json(request)
-        if set(body) != {'record_conversations','expected_revision'}:
-            raise HTTPException(400, 'external_proxy_settings_invalid')
-        revision = body.pop('expected_revision')
-        try:
-            return replace_external_proxy_settings(records, body, expected_revision=revision)
-        except SQLiteUnitOfWorkConflict:
-            raise HTTPException(409, 'external_proxy_revision_conflict') from None
-        except ExternalProxySettingsError:
-            raise HTTPException(400, 'external_proxy_settings_invalid') from None
-
-    @router.get('/external-agent/connection')
-    async def settings_external_connection(request: Request, project_id: str = Query('default')):
-        return connection_metadata(request, project_id)
-
-    @router.post('/external-agent/snapshot')
-    async def settings_external_snapshot(request: Request):
-        from backend.security.device_identity import server_mode
-        from starlette.concurrency import run_in_threadpool
-        from .external_snapshot import generate_snapshot
-        from .external_agent_guard import ExternalAgentGuardError
-        from .external_context import ExternalContextError
-        body = await _json(request)
-        if (server_mode(request) or set(body) != {'client', 'project_id', 'budget'}
-                or type(body['client']) is not str or body['client'] not in {'claude', 'codex'}
-                or type(body['budget']) is not int or not 1 <= body['budget'] <= 12000):
-            raise HTTPException(400, 'external_snapshot_invalid')
-        project = _project(body['project_id'])
-        try:
-            return await run_in_threadpool(generate_snapshot, application, workspace,
-                client=body['client'], project_id=project, budget=body['budget'])
-        except (ExternalAgentGuardError, ExternalContextError) as error:
-            raise HTTPException(409, str(error)) from None
-
-    @router.patch('/external-agent')
-    async def settings_external_agent(request: Request):
-        body = await _json(request)
-        if set(body) != {'allow_remote', 'include_profile', 'daily_limit', 'clients', 'expected_revision'}:
-            raise HTTPException(400, 'external_agent_settings_invalid')
-        revision = body.pop('expected_revision')
-        try:
-            return replace_external_agent_settings(records, body, expected_revision=revision)
-        except SQLiteUnitOfWorkConflict:
-            raise HTTPException(409, 'external_agent_revision_conflict') from None
-        except ExternalAgentSettingsError:
-            raise HTTPException(400, 'external_agent_settings_invalid') from None
+    external.install(router)
 
     @router.get('/provider-store')
     async def settings_provider_store_get():

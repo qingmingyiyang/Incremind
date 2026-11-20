@@ -18,9 +18,11 @@ function threadPreview(thread) {
   return '';
 }
 
+export const threadTitle = thread => singleLine(thread.title) || '对话';
+
 export function ThreadRow({ thread, preview, onOpen }) {
-  return <Row className="workbench-history-row" dot={<Icon name="workbench" size={14}/>}
-    title={singleLine(thread.title) || '对话'} sub={preview || undefined}
+  return <Row userContent className="workbench-history-row" dot={<Icon name="workbench" size={14}/>}
+    title={threadTitle(thread)} sub={preview || undefined}
     meta={thread.updated_at ? formatLocalShortDate(thread.updated_at) : undefined} onOpen={onOpen}/>;
 }
 

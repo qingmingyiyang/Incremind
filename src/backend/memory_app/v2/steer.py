@@ -199,7 +199,7 @@ class SteerService:
             and all(owner.binding.get(key) == value for key, value in actor.items()) and self._current_owner(owner)),
             key=lambda owner: (owner.request['desired_outcome'] != 'project.task', owner.binding['part'] or 0, owner.request['turn_id']))
 
-    def _scope(self, public_id, project_id, actor, rows, owners):
+    def _scope(self, public_id, project_id, actor, rows, owners, *, allow_stream=False):
         public = self.records.read('v2_turns', public_id)
         if public is not None:
             if public.payload.get('project_id') != project_id or public.payload.get('intent') not in {'ask', 'do', 'multi'}:
@@ -207,8 +207,10 @@ class SteerService:
             return
         projects = {row['public_project_id'] for row in rows if all(row['payload'].get(key) == value for key, value in actor.items())}
         projects.update(owner.binding['parent']['project_id'] if owner.binding.get('parent') is not None else owner.binding['project_id'] for owner in owners)
+        # 持久帧可先于公共投影提交；这个只读证明不参与插话受理。
         if projects != {project_id}:
-            raise HTTPException(404, 'workbench_not_found')
+            if projects or not allow_stream or not self._stream_scope(public_id, project_id, actor):
+                raise HTTPException(404, 'workbench_not_found')
 
     @staticmethod
     def _entry(row):
@@ -219,12 +221,40 @@ class SteerService:
         return {'id': fact['id'], 'text': fact['text'], 'at': fact['created_at'], 'state': state,
             'applied_to': {'part': fact['part'], 'step': row.get('applied_step') if state == 'applied' else None}}
 
-    def projection(self, public_id, project_id):
+    def _stream_scope(self, public_id, project_id, actor):
+        stream = self.records.read(STREAMS, public_id)
+        if stream is None:
+            return False
+        body = stream.payload
+        try:
+            turn, binding = body['turn'], body['binding']
+            request = binding['request']
+            if (body['project_id'] != project_id or turn['id'] != public_id
+                    or turn['thread_id'] != body['thread_id'] or turn['intent'] not in {'ask', 'do'}
+                    or set(binding) != {'kernel_turn_id', 'request'} or binding['kernel_turn_id'] != public_id
+                    or request['turn_id'] != public_id or request['scope']['project_id'] != project_id
+                    or request['desired_outcome'] != ('project.answer' if turn['intent'] == 'ask' else 'project.task')
+                    or self.store.get_request(public_id) != request):
+                return False
+            admission = self.store.restore_admission(request)
+            item = next((item for item in admission.items if item.kind == KIND), None) if admission is not None else None
+            expected = {**actor, 'turn_id': public_id, 'project_id': project_id}
+            return (item is not None and dict(item.scope) == expected
+                and all(item.payload.get(key) == value for key, value in expected.items())
+                and item.payload.get('public_turn_id') == public_id
+                and item.payload.get('target_turn_id') == public_id
+                and item.payload.get('thread_id') == body['thread_id']
+                and item.payload.get('part') is None and item.payload.get('parent') is None
+                and item.payload.get('part_turn_ids') == [public_id])
+        except (KeyError, TypeError, ValueError, TurnStateConflict):
+            return False
+
+    def projection(self, public_id, project_id, *, allow_stream=False):
         actor, rows = self._actor(), self._rows(public_id)
         if any(any(row['payload'].get(key) != value for key, value in actor.items()) for row in rows):
             raise HTTPException(403, 'steer_owner_changed')
         targets = self._targets(public_id, actor)
-        self._scope(public_id, project_id, actor, rows, targets)
+        self._scope(public_id, project_id, actor, rows, targets, allow_stream=allow_stream)
         target = targets[0] if targets and len(rows) < self.policy.maximum_count else None
         return {'steers': [self._entry(row) for row in rows],
             'steer_target': {'part': target.binding['part'], 'intent': 'do' if target.request['desired_outcome'] == 'project.task' else 'ask'} if target else None,
@@ -477,7 +507,7 @@ def install_steer_routes(application, *, service):
         key = request.headers.get('Idempotency-Key')
         if key is not None and _KEY.fullmatch(key) is None:
             raise HTTPException(400, 'invalid_steer_submission')
-        result = service.projection(turn_id, project_id) if key is None else service.submission(turn_id, project_id, key)
+        result = service.projection(turn_id, project_id, allow_stream=True) if key is None else service.submission(turn_id, project_id, key)
         return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
     @router.post('/turns/{turn_id}/steer')

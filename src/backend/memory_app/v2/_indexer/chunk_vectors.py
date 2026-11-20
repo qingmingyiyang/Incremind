@@ -189,7 +189,7 @@ def chunk_vector_scores(query, project, entry, scope, snapshot, chunks, *,
         indexes = {item['id']: index for index, item in enumerate(projected)}
         wire_batch = None
         if query.origin_admission is not None:
-            from ..shared_rendered_preparation import RenderedEmbeddingBatch
+            from backend.recognition_retrieval.service import RenderedEmbeddingBatch
             wire_batch = RenderedEmbeddingBatch(projected)
         # 本机前台只消费后台已经写入的四键缓存，缺失条目留给关键词路径。
         model_key = provider.cache_identity

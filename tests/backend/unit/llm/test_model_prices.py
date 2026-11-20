@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 from backend.shared.llm.model_capabilities import resolve_model_capabilities
+from backend.shared.llm.model_prices import deepseek_tool_cost
 
 
 def rates():
@@ -82,3 +83,80 @@ def test_manual_rates_are_bounded_finite_decimals(value):
     from backend.shared.llm.model_prices import validate_rates
     with pytest.raises(ValueError, match='model_price_invalid'):
         validate_rates({**rates(), 'input_per_million': value})
+
+
+@pytest.mark.parametrize(('tool', 'quantity', 'expected'), [
+    ('ocr', 6, '0.009'), ('ocr', 1000, '1.5'),
+    ('asr', 120, '0.026'), ('asr', 3600, '0.78'),
+    ('fetch', 3, '0.015'), ('fetch', 1000, '5'), ('fetch', 0, '0'),
+])
+def test_deepseek_tool_list_prices_use_the_actual_billing_units(tool, quantity, expected):
+    assert deepseek_tool_cost(tool, quantity) == {'currency': 'CNY', 'amount': expected}
+
+
+@pytest.mark.parametrize(('tool', 'quantity'), [('ocr', None), ('asr', True), ('fetch', -1), ('tts', 1)])
+def test_unverified_tool_quantities_have_unknown_cost(tool, quantity):
+    assert deepseek_tool_cost(tool, quantity) is None
+
+
+def test_deepseek_receipts_use_durable_tool_units_without_counting_asr_twice(tmp_path):
+    from backend.memory_app.rebuild_storage import build_rebuild_object_store
+    from backend.memory_app.v2.receipt_history import ReceiptHistory
+    from core.storage_provider import SQLiteStructuredRecordStore
+
+    records = SQLiteStructuredRecordStore(tmp_path / 'records.sqlite3')
+    store, _ = build_rebuild_object_store(tmp_path)
+    at = '2026-11-14T08:00:00+00:00'
+    for identifier, fields in (
+        ('completed', {'status': 'completed', 'billed_seconds': 120}),
+        ('uncertain', {'status': 'unknown', 'error_code': 'deepseek_asr_outcome_unknown'}),
+        ('rejected', {'status': 'failed', 'error_code': 'deepseek_asr_bad_request'}),
+    ):
+        store.write('cloud_asr_dispatches', identifier, {'id': identifier, 'project_id': 'default',
+            'source_id': 'source-workspace-run-example', 'provider': 'deepseek', 'model': 'deepseek-asr', 'created_at': at,
+            'completed_at': at, **fields}, expected_revision=0)
+    with records.begin() as tx:
+        tx.put('workspace_items', 'original', {'project_id': 'default', 'remote_processing_receipts': [
+            {'consented_at': at, 'run_id': 'workspace-run-example', 'asr': {'model': 'deepseek-asr'}},
+            {'consented_at': at, 'run_id': 'workspace-run-retry', 'asr': {'model': 'deepseek-asr'}}]}, expected_revision=0)
+        for identifier, status, error in (
+            ('fetched', 'succeeded', None), ('missing', 'failed', 'link_fetch_failed'),
+            ('uncertain-fetch', 'failed', 'deepseek_fetch_request_failed'),
+        ):
+            tx.put('v2_link_fetch_receipts', identifier, {'id': identifier, 'at': at, 'project_id': 'default',
+                'provider': 'deepseek', 'method': 'fetch', 'count': 1, 'url': 'https://example.com/article',
+                'status': status, 'error_code': error}, expected_revision=0)
+        tx.commit()
+
+    history = ReceiptHistory(records, tmp_path)
+    rows = {row['origin']['record_id']: row for row in history.page(month='2026-11')['rows']}
+    assert set(rows) == {'completed', 'rejected', 'uncertain', 'fetched', 'missing', 'uncertain-fetch'}
+    assert rows['completed']['duration'] == 120
+    assert rows['completed']['model_cost'] == {'currency': 'CNY', 'amount': '0.026'}
+    assert rows['fetched']['model_cost'] == {'currency': 'CNY', 'amount': '0.005'}
+    assert rows['rejected']['model_cost'] == rows['missing']['model_cost'] == {'currency': 'CNY', 'amount': '0'}
+    assert rows['uncertain']['model_cost'] is rows['uncertain-fetch']['model_cost'] is None
+    assert history.summary(month='2026-11')['cost'] == {'state': 'partial', 'known_count': 4, 'unknown_count': 2,
+        'amounts': [{'currency': 'CNY', 'amount': '0.031'}]}
+
+
+def test_ocr_cost_binds_to_the_single_successful_wire_and_leaves_other_attempts_unknown(tmp_path):
+    from backend.memory_app.v2.receipt_history import _ocr_page_counts, _price_ocr_call, cost_totals, wire_costs
+    from core.ai_kernel.sqlite_store import SQLiteAITurnStore
+
+    store = SQLiteAITurnStore(tmp_path / 'ai-turns.sqlite3')
+    for identity, url in (('ocr-real', 'https://api.deepseek.com/v1'), ('other', 'https://example.com/v1')):
+        store.claim_turn({'turn_id': identity, 'session_id': identity, 'operation_id': identity,
+                          'idempotency_key': identity, 'input': {'refs': []}})
+        store.get_or_create_immutable_payload(identity, 'memory-model-route-v1', {'purpose': 'vision',
+            'base_url': url, 'model': 'deepseek-flash', 'revision': 2, 'allow_remote': True})
+        store.get_or_create_immutable_payload(identity, 'memory-generation-output-v1', {'metadata': {
+            'model': 'deepseek-flash', 'configuration_revision': 2, 'usage': {'page_count': 6}}})
+
+    assert _ocr_page_counts(tmp_path, ['ocr-real', 'other', 'absent']) == {'ocr-real': 6}
+    calls = [{'wire_attempts': [{'status': 'consumer_cancelled', 'cost': None},
+                                {'status': 'succeeded', 'cost': None}]}]
+    assert _price_ocr_call(calls, 6) == 6
+    assert calls[0]['cost'] is None
+    assert cost_totals(wire_costs(calls)) == {'state': 'partial', 'known_count': 1, 'unknown_count': 1,
+        'amounts': [{'currency': 'CNY', 'amount': '0.009'}]}

@@ -17,7 +17,7 @@ from core.storage_provider.vault_backup_restore import (
     is_runtime_backup, verification_metadata, verify_runtime_backup, verify_vault_backup,
 )
 from .server_inspirations import _existing_records
-from .v2.shared_projects import segment
+from .workspace_contracts import segment
 from core.storage_provider.sqlite_uow import _create_schema, _schema_ready
 
 

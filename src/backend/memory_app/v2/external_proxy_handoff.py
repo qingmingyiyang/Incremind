@@ -17,7 +17,7 @@ from .intent import parse_scope_tag
 from .ladder import plan_ladder
 from .layers import summary_of
 from .links import InsightLinks
-from .policies import get, override
+from .policies import PINNED_VERSIONS, get, override
 from .privacy import external_egress_allowed, resolve_turn_material
 from .profile import confirmed_profile, validate_profile
 from .route import resolve_scope_project
@@ -147,7 +147,7 @@ class ProxyHandoff:
             self._check_retrieval_secrets(project, credentials)
             if settings['include_profile'] and external_egress_allowed(self.context.records, 'me', client):
                 self._check_retrieval_secrets('me', credentials)
-            policy = get('proxy_context', version='@1')
+            policy = get('proxy_context', version=PINNED_VERSIONS['proxy_context']['version'])
             budget = policy(operation='budget')
             def validate_copy(value):
                 _validate_copy(value, credentials)

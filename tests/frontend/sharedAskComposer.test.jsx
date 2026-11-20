@@ -19,13 +19,15 @@ it('固定共享ASK保留正文并关闭动作、附件入口，个人默认入�
   try {
     expect(screen.getByRole('textbox', { name: '输入' }).value).toBe('合成短问');
     expect(screen.getByRole('button', { name: '添加文件' }).disabled).toBe(true);
-    expect(screen.getByRole('button', { name: '选择动作' }).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: '改回自动判断' })).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: '输入' }), { target: { value: '合成短问 /' } });
+    expect(screen.queryByRole('menu')).toBeNull();
     fireEvent.change(screen.getByRole('textbox', { name: '输入' }), { target: { value: '#other\n合成短问' } });
     expect(screen.getByRole('textbox', { name: '输入' }).value).toBe('#other\n合成短问');
     expect(screen.queryByRole('menu')).toBeNull();
     view.unmount(); render(<Composer/>);
     expect(screen.getByRole('button', { name: '添加文件' }).disabled).toBe(false);
-    expect(screen.getByRole('button', { name: '选择动作' }).disabled).toBe(false);
+    fireEvent.change(screen.getByRole('textbox', { name: '输入' }), { target: { value: '/' } });
+    expect(screen.getByRole('menu', { name: '动作' })).toBeInTheDocument();
   } finally { cleanup(); }
 });

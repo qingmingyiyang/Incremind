@@ -80,11 +80,15 @@ def _call(entry, *args, **kwargs):
         raise HTTPException(409, 'skill_sources_changed') from None
     except (ValueError, RecognitionError) as error:
         code = str(error)
-        if code == 'skill_export_unavailable':
+        if code in {'skill_export_unavailable', 'skill_import_unavailable'}:
             status = 404
-        elif code == 'skill_generation_disabled':
+        elif code in {'skill_generation_disabled', 'skill_usage_disabled'}:
             status = 403
         elif code in {'skill_revision_conflict', 'skill_sources_changed', 'skill_review_required',
+                'skill_preferences_conflict',
+                'skill_publication_limit', 'skill_publication_egress_disabled', 'skill_publication_name_conflict',
+                'skill_adoption_path_conflict',
+                'skill_import_immutable',
                 'skill_source_unavailable', 'skill_source_private',
                 'skill_folder_confirmation_required', 'skill_folder_confirmation_conflict', 'skill_folder_exists',
                 'skill_generation_origin_invalid'}:
@@ -101,10 +105,21 @@ def _fields(body, required, optional=()):
         raise HTTPException(400, 'invalid_skill_fields')
 
 
+def _publication_origin(request):
+    # 原认证中间层核验标头同源；新增服务器写动作还要求显式携带标头。
+    if (getattr(getattr(request.app.state, 'deployment', None), 'mode', None) == 'server'
+            and request.headers.get('origin') is None):
+        raise HTTPException(403, 'same_origin_required')
+
+
 def install_skill_export_routes(application, *, records, service, models):
     admission = getattr(models, 'product_automatic_constraints', None)
     exports = SkillExports(records, service, owner_id='local-user',
         generation_validator=admission.validate_saved if admission is not None else None)
+    from .skills.publications import SkillPublications
+    from .skills.sync import SkillSync
+    publications = SkillPublications(exports)
+    sync = SkillSync(publications)
     def user_domain(request: Request):
         _user_domain(request, records=records, service=service, models=models)
 
@@ -125,6 +140,11 @@ def install_skill_export_routes(application, *, records, service, models):
     @router.post('')
     async def create(project_id: str, request: Request):
         body = await _json(request)
+        if body.get('publish') is True:
+            _publication_origin(request)
+            _fields(body, ('sources', 'publish'), ('scene',))
+            body.pop('publish')
+            return await run_in_threadpool(_call, publications.create, _project(project_id), **body)
         _fields(body, ('sources', 'document'), ('scene',))
         return await run_in_threadpool(_call, exports.create, _project(project_id), **body)
 
@@ -167,7 +187,7 @@ def install_skill_export_routes(application, *, records, service, models):
         _fields(body, ('expected_revision', 'sources'), ('document', 'scene', 'key'))
         project = _project(project_id)
         identity = _project(identity)
-        await run_in_threadpool(_call, exports.require_revision, project, identity, body['expected_revision'])
+        await run_in_threadpool(_call, exports.require_revision, project, identity, body['expected_revision'], mutable=True)
         if 'document' not in body:
             if 'key' not in body:
                 raise HTTPException(400, 'invalid_skill_fields')
@@ -194,4 +214,53 @@ def install_skill_export_routes(application, *, records, service, models):
         _fields(body, ('expected_revision', 'directory', 'confirm_first_export', 'expected_confirmation_revision'))
         return await run_in_threadpool(_call, exports.export_folder, _project(project_id), _project(identity), **body)
 
+    @router.put('/{identity}/publication')
+    async def publish(project_id: str, identity: str, request: Request):
+        _publication_origin(request)
+        body = await _json(request)
+        _fields(body, ('expected_revision',), ('target',))
+        return await run_in_threadpool(_call, publications.publish, _project(project_id), _project(identity), **body)
+
+    @router.delete('/{identity}/publication')
+    async def revoke(project_id: str, identity: str, request: Request):
+        _publication_origin(request)
+        body = await _json(request)
+        _fields(body, ('expected_revision',))
+        return await run_in_threadpool(_call, publications.revoke, _project(project_id), _project(identity), **body)
+
     application.include_router(router)
+
+    from .devices import _request_owner
+    sync_router = APIRouter(prefix='/api/v2/skill-sync', dependencies=[Depends(user_domain)])
+
+    from .skills.preferences import preferences, replace_preferences
+
+    @sync_router.get('/preferences')
+    def read_preferences():
+        return _call(preferences, records)
+
+    @sync_router.put('/preferences')
+    async def update_preferences(request: Request):
+        _publication_origin(request)
+        body = await _json(request)
+        _fields(body, ('expected_revision', 'usage_enabled'))
+        return await run_in_threadpool(_call, replace_preferences, records, **body)
+
+    @sync_router.get('/manifest')
+    def manifest(request: Request):
+        _, device = _request_owner(request)
+        return _call(sync.manifest, device)
+
+    @sync_router.post('/reports')
+    async def reports(request: Request):
+        _publication_origin(request)
+        _, device = _request_owner(request)
+        body = await _json(request)
+        _fields(body, ('items',), ('uses',))
+        return await run_in_threadpool(_call, sync.reports, device, body['items'], **({'uses': body['uses']} if 'uses' in body else {}))
+
+    application.include_router(sync_router)
+    from .skills.import_routes import install_import_routes
+    from .skills.imports import SkillImports
+    install_import_routes(application, service=SkillImports(exports, publications),
+        guard=user_domain, origin=_publication_origin, call=_call)

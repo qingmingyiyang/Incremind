@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { formatScopeTag, scopedText } from '../lib/scopeTag';
+import { clientCapabilities } from '../lib/clientCapabilities';
 import './composer.css';
 // 记住、问、干活合并成一个输入框：平时不带意图发送，由后端路由判断和拆分；
 // 只有从别处带来的明确意图（例如"接着写"、按场景记住）才随这一次发送。
-export function Composer({ intent, fixedIntent, allowedIntents, allowFiles = true, onIntent, onSend, projectTag, projects = [], onExecutor, executorIntent, onAutomatic, onRemind, onRecord, recording = false, disabled = false, sendDisabled = false, draft, onDraft, handoff, onHandoff, prefill, onPrefill, resetContinuation = 0, tools, interventionDraft }) {
+// 工具条只有文件、录音、发送；项目与场景从输入 # 打开，动作、提醒和执行者从输入 / 打开。
+// executor 是调用方当前选中的执行者 { label, unavailable }，onExecutor 打开调用方的执行者选择。
+export function Composer({ intent, fixedIntent, allowedIntents, allowFiles = true, onIntent, onSend, projectTag, projects = [], onExecutor, executor, executorIntent, onAutomatic, onRemind, onRecord, recording = false, disabled = false, sendDisabled = false, draft, onDraft, handoff, onHandoff, prefill, onPrefill, resetContinuation = 0, interventionDraft }) {
   const [text,setText] = useState(draft?.text || '');
   const [files,setFiles] = useState(draft?.files || []);
   const [selection,setSelection] = useState(fixedIntent ?? draft?.selection ?? null);
@@ -29,6 +32,8 @@ export function Composer({ intent, fixedIntent, allowedIntents, allowFiles = tru
   const sending = useRef(false);
   const requested = fixedIntent || (onIntent ? intent : selection ?? intent);
   const selected = allowedIntents ? allowedIntents.includes(requested) ? requested : allowedIntents[0] : requested;
+  // 执行者只用于不带附件的干活或自动判断
+  const executorApplies = Boolean(onExecutor) && !files.length && (!selected || selected === 'do');
   const continuationReset = useRef(resetContinuation);
   const currentDraft = useRef(null);
   currentDraft.current = { text, files, selection, locked: locked.current, scopeTag };
@@ -79,10 +84,11 @@ export function Composer({ intent, fixedIntent, allowedIntents, allowFiles = tru
     if (composing.current) return;
     if (!fixedIntent && (!allowedIntents || projects.length > 0) && /(?:^|\s)#$/.test(next)) setMenu('scope');
     else if (!fixedIntent && /(?:^|\s)\/$/.test(next)) setMenu('action');
-    else if (onExecutor && !files.length && (!selected || selected === 'do') && /(?:^|\s)@$/.test(next)) { setText(next.slice(0, -1)); setMenu(null); onExecutor(); }
+    else if (executorApplies && /(?:^|\s)@$/.test(next)) { setText(next.slice(0, -1)); setMenu(null); onExecutor(); }
     else setMenu(null);
   }
   function stripShortcut() { return text.replace(/(^|\s)[#/]$/, '$1'); }
+  function chooseExecutor() { setText(stripShortcut()); setMenu(null); onExecutor(); }
   function chooseScope(project, scene = null) {
     setScopeTag({ label: `#${project.name}${scene ? '/' + scene : ''}`, tag: formatScopeTag(project.id, scene) });
     setText(stripShortcut()); setMenu(null); input.current?.focus();
@@ -154,12 +160,16 @@ export function Composer({ intent, fixedIntent, allowedIntents, allowFiles = tru
   const forced = files.length && !typedScope.text ? 'remember' : selected || (!files.length ? executorIntent : null);
   const goesToInbox = !allowedIntents && (selected === 'inspiration' || !selected && /^\s*灵感/.test(text));
   const destination = allowedIntents ? projectTag : scopeLabel || (goesToInbox ? '收件箱' : projectTag);
+  // 输入框为空且没有指定范围、动作、附件时不显示发送范围和动作
+  const routeVisible = Boolean(text.trim() || files.length || scopeTag || forced);
+  const executorNote = executor?.unavailable ? ' · 待选择' : '';
   return <div className="ui-composer" onDragOver={transferFiles} onDrop={transferFiles} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setMenu(null); }}>
     {menu && <div ref={menuElement} className="ui-composer-menu" role="menu" aria-label={menu === 'scope' ? '项目与场景' : '动作'} onKeyDown={menuKey}>
       <div className="ui-composer-menu-title">{menu === 'scope' ? '项目 · 场景' : '动作'}</div>
       {menu === 'scope' ? projects.flatMap(project => [<button key={project.id} role="menuitem" type="button" disabled={disabled} onClick={() => chooseScope(project)}><span>#</span>{project.name}</button>,
         ...(project.scenes || []).map(scene => <button key={`${project.id}:${scene}`} role="menuitem" type="button" disabled={disabled} onClick={() => chooseScope(project, scene)}><span>#</span>{project.name}/{scene}</button>)])
         : <>{Object.entries(actionLabel).filter(([key]) => !allowedIntents || allowedIntents.includes(key)).map(([key, label]) => <button key={key} type="button" role="menuitem" disabled={disabled} onClick={() => chooseAction(key)}><Icon name={key} size={16}/>{label}<span className="ui-composer-menu-hint">{key === 'remember' ? '存进资料库' : key === 'ask' ? '从记忆里找' : key === 'do' ? '写成一份成果' : allowedIntents ? '存到共享项目' : '先放收件箱'}</span></button>)}
+          {onExecutor && <button type="button" role="menuitem" disabled={disabled || !executorApplies} title={executor?.unavailable ? '执行者不可用 · 重新选择' : undefined} onClick={chooseExecutor}><Icon name="person" size={16}/>执行者<span className="ui-composer-menu-hint">{executorApplies && executor?.label ? `${executor.label}${executorNote}` : ''}</span></button>}
           {onRemind && <button type="button" role="menuitem" disabled={disabled} onClick={() => { setText(stripShortcut()); setMenu(null); onRemind(); }}><Icon name="calendar" size={16}/>提醒<span className="ui-composer-menu-hint">安排时间</span></button>}
           {!allowedIntents && <button type="button" role="menuitem" disabled={disabled} onClick={() => chooseAction(null)}><Icon name="workspace" size={16}/>自动判断</button>}</>}
     </div>}
@@ -174,17 +184,15 @@ export function Composer({ intent, fixedIntent, allowedIntents, allowFiles = tru
     <div className="ui-composer-tools">
       <input type="file" multiple ref={fileInput} aria-label="文件" hidden disabled={disabled || !allowFiles} onChange={event => { addFiles(event.target.files); event.target.value = ''; }}/>
       <button type="button" className="ui-composer-icon" aria-label="添加文件" title="文件" disabled={disabled || !allowFiles} onClick={() => fileInput.current?.click()}><Icon name="plus"/></button>
-      <button type="button" className="ui-composer-icon" aria-label={recording ? '停止录音' : '录音'} aria-pressed={recording} title={recording ? '停止录音' : '录音'} disabled={disabled || !allowFiles || !onRecord} onClick={async () => { const file = await onRecord?.(); if (file) setFiles(current => [...current, file]); }}><Icon name="mic"/></button>
-      {projects.length > 0 && <button type="button" className={`ui-composer-tag ${scopeLabel ? 'is-set' : ''}`} aria-label="选择项目或场景" aria-haspopup="menu" aria-expanded={menu === 'scope'} title="选择项目或场景，也可以输入 #" disabled={disabled} onClick={() => setMenu(menu === 'scope' ? null : 'scope')}>#项目</button>}
-      <button type="button" className="ui-composer-shortcut" aria-label="选择动作" aria-haspopup="menu" aria-expanded={menu === 'action'} title="选择动作，也可以输入 /" disabled={disabled || Boolean(fixedIntent)} onClick={() => setMenu(menu === 'action' ? null : 'action')}>/</button>
-      {typeof tools === 'function' ? tools({ intent: selected, files }) : tools}
+      {clientCapabilities().recording && <button type="button" className="ui-composer-icon" aria-label={recording ? '停止录音' : '录音'} aria-pressed={recording} title={recording ? '停止录音' : '录音'} disabled={disabled || !allowFiles || !onRecord} onClick={async () => { const file = await onRecord?.(); if (file) setFiles(current => [...current, file]); }}><Icon name="mic"/></button>}
       <button type="button" className="ui-composer-send" aria-label="发送" disabled={disabled || sendDisabled || invalidSharedScope || recording || !onSend || (!text.trim() && !files.length)} onClick={send}><Icon name="send"/></button>
     </div>
-    <div className="ui-composer-route" aria-label="发送范围和动作">
+    {routeVisible && <div className="ui-composer-route" aria-label="发送范围和动作">
       {destination && <span>{allowedIntents || scopeLabel || forced || goesToInbox ? '范围' : '默认项目'} · {destination}</span>}
       <span>{actionLabel[forced] || '自动判断'}</span>
+      {executorApplies && executorIntent && executor?.label && <span title={executor.unavailable ? '执行者不可用 · 重新选择' : undefined}>@{executor.label}{executorNote}</span>}
       {forced && !files.length && !fixedIntent && !allowedIntents && <button type="button" aria-label="改回自动判断" disabled={disabled} onClick={() => { locked.current = false; pick(null); onAutomatic?.(); }}><Icon name="close" size={12}/></button>}
-    </div>
+    </div>}
   </div>;
 }
 export default Composer;

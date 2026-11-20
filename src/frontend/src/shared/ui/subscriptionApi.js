@@ -1,6 +1,6 @@
 import { productFetch as fetch } from '../api/deviceTransport';
 import { assertServerAvailable, readResponseJson } from '../lib/responseJson';
-import { libraryBackendUrl } from '../../features/rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../api/libraryOverviewTransport';
 
 export function subscriptionMessage(code, status) {
   const messages = {

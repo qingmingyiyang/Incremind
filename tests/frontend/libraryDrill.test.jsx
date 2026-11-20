@@ -33,7 +33,7 @@ it('keeps the source project when opening and verifying evidence for a global in
   fireEvent.click(screen.getByRole('button', { name: '共同认识' }));
   await settle();
   fireEvent.click(within(panel()).getByRole('button', { name: '支持 1' }));
-  fireEvent.click(within(panel()).getByRole('button', { name: '打开整理稿 d1' }));
+  fireEvent.click(within(panel()).getByRole('button', { name: '打开整理稿 第一稿' }));
   await settle();
   fireEvent.click(within(panel()).getByRole('button', { name: '核对完成' }));
   await settle();
@@ -183,7 +183,7 @@ it('retries a failed full-text read without replacing the selected original', as
     return base(url, options);
   });
   mount(); await settle(); fireEvent.click(screen.getByRole('button', { name: '原件 —' })); await settle(); fireEvent.click(screen.getByRole('button', { name: '第一原件' })); await settle();
-  expect(within(panel()).getByRole('alert')).toHaveTextContent('读取未完成 · 重试');
+  expect(within(panel()).getByRole('alert')).toHaveTextContent('全文未读取');
   fireEvent.click(within(panel()).getByRole('button', { name: '重试' })); await settle();
   expect(panel()).toHaveTextContent('s1完整原文'); expect(attempts).toBe(2);
 });

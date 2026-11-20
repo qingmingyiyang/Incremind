@@ -2,6 +2,7 @@ import asyncio
 import threading
 
 from fastapi import FastAPI
+import pytest
 
 from backend.memory_app.v2.daily import DailyJobs, install_daily_jobs
 
@@ -65,5 +66,58 @@ def test_shutdown_before_first_run_cancels_pending_job():
         await jobs.stop()
         assert calls == []
         assert jobs.task.done()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('deleting', [False, True])
+def test_real_server_admission_keeps_disabled_or_deleting_maintenance_stoppable(tmp_path, deleting):
+    from backend.memory_app.server_jobs import ServerJobScheduler
+    from backend.memory_app.v2.server_deletion import ServerUserDeletion
+    from core.storage_provider import SQLiteStructuredRecordStore
+    from tests.memory_app.v2.test_server_jobs import setup
+
+    users, admin, user, _other = setup(tmp_path)
+    user_id = user['user_id']
+    disabled = users.update(admin, user_id, disabled=True, expected_revision=user['revision'])
+    records = SQLiteStructuredRecordStore(users.root_for(user_id) / '.rebuild-data/structured-records.sqlite3')
+    async def exercise():
+        scheduler = ServerJobScheduler(users)
+        if deleting:
+            deletion = ServerUserDeletion(users, None, scheduler)
+            deletion._prepare(admin, user_id, disabled['revision'], user_id)
+        jobs = DailyJobs(records=records, server_jobs=scheduler, user_id=user_id,
+            initial_delay=0, check_interval=0.01)
+        try:
+            await jobs.start()
+            await asyncio.sleep(0.04)
+            assert not jobs.task.done()
+            assert scheduler.pending_for(user_id) == 0
+            assert records.list_all() == ()
+            await jobs.stop()
+            assert jobs.task.done() and jobs.task.cancelled()
+        finally:
+            await scheduler.close()
+
+    asyncio.run(exercise())
+
+
+def test_real_server_admission_preserves_quota_failures(tmp_path):
+    from backend.memory_app.server_jobs import QuotaError, ServerJobScheduler
+    from tests.memory_app.v2.test_server_jobs import setup
+
+    users, admin, user, _other = setup(tmp_path)
+    user_id = user['user_id']
+    users.update(admin, user_id, job_minutes_per_day=0, expected_revision=user['revision'])
+
+    async def exercise():
+        scheduler = ServerJobScheduler(users)
+        jobs = DailyJobs(server_jobs=scheduler, user_id=user_id)
+        try:
+            with pytest.raises(QuotaError, match='^job_quota_exceeded$'):
+                await jobs._run_background(lambda: None)
+            assert scheduler.pending_for(user_id) == 0
+        finally:
+            await scheduler.close()
 
     asyncio.run(exercise())

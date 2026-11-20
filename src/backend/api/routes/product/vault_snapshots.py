@@ -32,15 +32,15 @@ from . import http as product_http
 from . import recovery_points as product_recovery_points
 from . import repositories as product_repositories
 from core.storage_provider.vault_backup_restore import verification_metadata
-from backend.memory_app.backup import backup_runtime
-from backend.memory_app.runtime_recovery import (
+from backend.shared.backup import backup_runtime
+from backend.shared.runtime_recovery import (
     build_restore_plan,
     ensure_no_pending_recovery,
     prepare_runtime_recovery,
     runtime_recovery_summary,
     server_restore_operation_id,
 )
-from backend.memory_app.runtime_restore_preview import RuntimeRestorePreviews, RestorePreviewError
+from backend.shared.restore_preview import RestorePreviewError
 
 router = APIRouter(tags=["rebuild-product-core"])
 
@@ -214,7 +214,7 @@ def _preview_owner(request, container):
             identity = ('desktop', session, config[1] if config is not None else 'local-runtime')
         return (str(Path(container.root_dir).resolve()), settings.namespace_id, identity)
 
-    owner = RuntimeRestorePreviews(application, root=container.root_dir,
+    owner = application.state.runtime_restore_preview_factory(application, root=container.root_dir,
         namespace=settings.namespace_id, identity_for=identity_for)
     application.state.runtime_restore_previews = owner
     return owner

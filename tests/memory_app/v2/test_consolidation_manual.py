@@ -1,33 +1,50 @@
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
-from backend.memory_app.v2.consolidation import Consolidation
+from backend.memory_app.v2.consolidation import Consolidation, install_consolidation_routes
+from backend.memory_app.v2.jobs import install_job_routes
 from backend.memory_app.v2.policies import override
-from tests.memory_app.v2.test_workbench_ask import env as _env
+from backend.recognition import RecognitionService
+from core.document_engine import SQLiteDocumentRepository
+from core.storage_provider import SQLiteStructuredRecordStore
 
-env = _env
+
+@pytest.fixture
+def env(tmp_path):
+    records = SQLiteStructuredRecordStore(tmp_path / 'manual.sqlite3')
+    service = RecognitionService(records)
+    documents = SQLiteDocumentRepository(records)
+    consolidation = Consolidation(records, service, documents)
+    app = FastAPI()
+    install_consolidation_routes(app, records=records, consolidation=consolidation)
+    install_job_routes(app, records=records, service=service)
+    with TestClient(app) as http:
+        yield SimpleNamespace(records=records, service=service, documents=documents, http=http)
 
 
-def test_running_project_reuses_job_and_other_project_hits_same_global_budget(env):
+def test_running_project_reuses_job_and_other_project_has_independent_budget(env):
     callbacks = []
     conso = Consolidation(env.records, env.service, env.documents, None)
     with override(trigger='@2', consolidate='@2'):
         first = conso.request('alpha', callbacks.append)
         assert conso.request('alpha', callbacks.append) == first
         assert len(callbacks) == 1
-        with pytest.raises(HTTPException) as error:
-            conso.request('beta', callbacks.append)
-        assert error.value.status_code == 409 and error.value.detail == 'consolidate_limit'
+        second = conso.request('beta', callbacks.append)
+        assert second != first and len(callbacks) == 2
         assert conso.status('alpha')['running'] is True
-        assert conso.status('beta')['job_id'] is None
+        assert conso.status('beta')['job_id'] == second['job_id']
         callbacks[0]()
         assert conso.status('alpha')['limit'] is True
+        assert conso.status('beta')['running'] is True
         with pytest.raises(HTTPException) as error:
             conso.request('alpha', callbacks.append)
         assert error.value.detail == 'consolidate_limit'
-    assert env.records.list('v2_consolidation_runs')[0].payload['status'] == 'completed'
+        callbacks[1]()
+    assert [row.payload['status'] for row in env.records.list('v2_consolidation_runs')] == ['completed', 'completed']
 
 
 def test_status_route_is_strictly_read_only_and_manual_returns_only_job_id(env):
@@ -40,7 +57,8 @@ def test_status_route_is_strictly_read_only_and_manual_returns_only_job_id(env):
         response = env.http.post('/api/v2/library/consolidate', json={'project_id': 'alpha'})
     assert response.status_code == 200 and set(response.json()) == {'job_id'}
     assert env.http.post('/api/v2/library/consolidate', json={'project_id': 'alpha', 'extra': True}).status_code == 400
-    assert env.http.post('/api/v2/library/consolidate', json={'project_id': 'beta'}).status_code == 409
+    beta = env.http.post('/api/v2/library/consolidate', json={'project_id': 'beta'})
+    assert beta.status_code == 200 and beta.json()['job_id'] != response.json()['job_id']
     assert env.http.get('/api/v2/library/consolidate?project_id=beta').json()['job_id'] is None
     items = env.http.get('/api/v2/jobs?project_id=alpha').json()['items']
     row = next(item for item in items if item['id'] == response.json()['job_id'])

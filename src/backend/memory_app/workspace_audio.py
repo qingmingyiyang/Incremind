@@ -7,11 +7,16 @@ import mimetypes
 import wave
 from collections.abc import Callable
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from .rebuild_storage import build_rebuild_object_store
-from backend.api.tokenhub_asr_provider import TokenHubChunkedAudioAssetTranscriber, freeze_workbench_asr_binding, workbench_local_transcriber_settings
-from core.product_core.audio_asset_transcriber import TranscribeGeneratedAudioAsset
-from core.product_core.cloud_asr_provider_settings import GetCloudAsrProviderSettings
+from backend.api.tokenhub_asr_provider import (
+    TokenHubAsrError, TokenHubChunkedAudioAssetTranscriber, effective_cloud_asr_settings, freeze_workbench_asr_binding,
+    workbench_local_transcriber_settings,
+)
+from backend.api.deepseek_asr_provider import DeepSeekAsrError
+from core.product_core.audio_asset_transcriber import AudioAssetTranscriptionResult, TranscribeGeneratedAudioAsset
+from core.product_core.cloud_asr_provider_settings import DEEPSEEK_ASR_PROVIDER_ID
 from core.storage_provider import JsonObjectStore
 from backend.security.user_context import json_attribution
 from backend.shared.server_resources import RESOURCE_POOL
@@ -29,6 +34,31 @@ def _audio_original_identity(path: Path) -> dict[str, object]:
         "mtime_ns": metadata.st_mtime_ns, "ctime_ns": metadata.st_ctime_ns,
         "device": metadata.st_dev, "inode": metadata.st_ino,
     }
+
+
+def _deepseek_audio_run(records, project_id, item_id, run_id, original_identity):
+    # 转写身份跨处理租约复用，旧运行仍须通过其自己的租约校验才能外发。
+    lookup_id = 'resume-deepseek-asr-' + uuid5(NAMESPACE_URL, f'{project_id}\0{item_id}').hex
+    collection = 'workbench_asr_bindings'
+    with records.begin() as tx:
+        row = tx.read(collection, lookup_id)
+        if row is None:
+            tx.put(collection, lookup_id, {
+                'schema_version': '1.0.0', 'id': lookup_id, 'provider': DEEPSEEK_ASR_PROVIDER_ID,
+                'project_id': project_id, 'source_id': 'source-' + run_id,
+                'metadata': {'workspace_item_id': item_id, 'original_identity': original_identity},
+            }, expected_revision=0)
+            tx.commit()
+            return run_id
+        lookup = row.payload
+    source_id = lookup.get('source_id')
+    if (lookup.get('schema_version') != '1.0.0' or lookup.get('id') != lookup_id
+            or lookup.get('provider') != DEEPSEEK_ASR_PROVIDER_ID or lookup.get('project_id') != project_id
+            or lookup.get('metadata') != {
+            'workspace_item_id': item_id, 'original_identity': original_identity}
+            or not isinstance(source_id, str) or not source_id.startswith('source-workspace-run-')):
+        raise ValueError('audio_transcription_evidence_invalid')
+    return source_id.removeprefix('source-')
 
 
 def _make_audio_transcription(
@@ -131,7 +161,7 @@ def _validated_audio_transcription(item: dict, runtime_root: Path) -> dict | Non
 
 def _remote_asr_target(runtime_root: Path) -> dict[str, object] | None:
     store, _ = build_rebuild_object_store(runtime_root)
-    settings = GetCloudAsrProviderSettings(store).execute()
+    settings = effective_cloud_asr_settings(runtime_root, store)
     if not settings.enabled:
         return None
     return {
@@ -154,11 +184,28 @@ def _transcribe(
     return str(output["text"]).strip()
 
 
+def _linked_media_asr_error(error: ValueError) -> str | None:
+    if isinstance(error, DeepSeekAsrError):
+        return {'deepseek_asr_unauthorized': 'media_asr_credentials_rejected',
+                'deepseek_asr_forbidden': 'media_asr_access_denied'}.get(error.code)
+    if isinstance(error, TokenHubAsrError):
+        return {'Hy-ASR request failed with status 401': 'media_asr_credentials_rejected',
+                'Hy-ASR request failed with status 403': 'media_asr_access_denied'}.get(str(error))
+    return None
+
+
+def _asr_result_error(result: AudioAssetTranscriptionResult, expected_provider: str | None) -> str:
+    if expected_provider == 'local-faster-whisper' and result.error == 'local_asr_model_unavailable':
+        return 'asr_unavailable'
+    return 'audio_transcription_failed'
+
+
 def _transcribe_output(
     path: Path, runtime_root: Path, project_id: str, item_id: str, run_id: str,
     *, source_type: str = "audio", max_duration_seconds: float | None = None,
     expected_provider: str | None = None,
     validate_remote: Callable[[], None] | None = None,
+    models: object | None = None,
 ) -> dict:
     if max_duration_seconds is not None:
         duration = _media_duration_seconds(path)
@@ -172,7 +219,7 @@ def _transcribe_output(
     try:
         binding_id = freeze_workbench_asr_binding(
             runtime_root=runtime_root, object_store=store, job_id=run_id,
-            source_id=source_id, project_id=project_id,
+            source_id=source_id, project_id=project_id, models=models,
         )
     except ValueError as error:
         raise ValueError("asr_unavailable") from error
@@ -181,7 +228,7 @@ def _transcribe_output(
         raise ValueError("asr_unavailable")
     if expected_provider is not None and binding.get("provider") != expected_provider:
         raise ValueError("asr_unavailable")
-    if binding["provider"] == "tokenhub-asr":
+    if binding["provider"] in {"tokenhub-asr", DEEPSEEK_ASR_PROVIDER_ID}:
         audio_path, duration_seconds = _cloud_audio_derivative(path, runtime_root, run_id)
         media_type = "audio/wav"
         asset_store = store
@@ -214,6 +261,17 @@ def _transcribe_output(
             audio_asset_id=asset_id,
             execution_ref=f"facts:workspace-audio/{run_id}", binding_id=binding_id,
         )
+    elif binding["provider"] == DEEPSEEK_ASR_PROVIDER_ID:
+        from backend.api.deepseek_asr_provider import DeepSeekChunkedAudioAssetTranscriber
+        from .v2.policies import get as policy
+        result = DeepSeekChunkedAudioAssetTranscriber(
+            runtime_root, store, namespace_id=storage.namespace_id, models=models,
+            chunk_splitter=_split_workspace_wav_chunk, retry_policy=policy("retry"),
+            validate_wire=validate_remote,
+        ).execute(
+            audio_asset_id=asset_id,
+            execution_ref=f"facts:workspace-audio/{run_id}", binding_id=binding_id,
+        )
     else:
         settings = workbench_local_transcriber_settings(store, binding)
         pool = RESOURCE_POOL.get()
@@ -227,7 +285,7 @@ def _transcribe_output(
         ).execute(audio_asset_id=asset_id)
     output = asset_store.read("media_processing_outputs", result.output_id)
     if result.status != "completed" or not isinstance(output, dict):
-        raise ValueError("audio_transcription_failed")
+        raise ValueError(_asr_result_error(result, expected_provider))
     text = output.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("audio_transcription_failed")
@@ -246,9 +304,12 @@ def _media_duration_seconds(path: Path) -> float | None:
     return None
 
 
-def _cloud_asr_selected(runtime_root: Path) -> bool:
+def _media_asr_selection(runtime_root: Path) -> tuple[str, str]:
     store, _ = build_rebuild_object_store(runtime_root)
-    return GetCloudAsrProviderSettings(store).execute().enabled
+    settings = effective_cloud_asr_settings(runtime_root, store)
+    provider = settings.provider_id if settings.enabled else 'local-faster-whisper'
+    return provider, {'tokenhub-asr': 'hy_asr', 'deepseek': 'deepseek_asr',
+                      'local-faster-whisper': 'local_asr'}[provider]
 
 
 def _cloud_audio_derivative(path: Path, runtime_root: Path, run_id: str) -> tuple[Path, float]:

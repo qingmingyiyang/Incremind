@@ -1,7 +1,7 @@
 """CNY catalog rates and exact arithmetic, independent of transport and storage.
 
 Only the per-model rate declaration idea is borrowed from pi-ai's ModelCost.
-Rates: https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (2026-10-04).
+Rates: https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (2026-11-14).
 2026 holidays: State Council notice, published by beijing.gov.cn, 2025-11-04.
 Unverified historical prices and calendar years deliberately remain unknown.
 """
@@ -10,13 +10,17 @@ from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
 from collections.abc import Mapping
 import re
-from urllib.parse import urlsplit
 
 RATE_FIELDS = ('input_per_million', 'output_per_million', 'cache_read_per_million')
 _DECIMAL = re.compile(r'(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,6})?\Z')
 _BEIJING = timezone(timedelta(hours=8))
 _HOLIDAYS_2026 = ((1, 1, 3), (2, 15, 23), (4, 4, 6), (5, 1, 5),
                   (6, 19, 21), (9, 25, 27), (10, 1, 7))
+_DEEPSEEK_TOOL_PRICES = {
+    'ocr': (Decimal('1.5'), 1000),
+    'asr': (Decimal('0.78'), 3600),
+    'fetch': (Decimal('5'), 1000),
+}
 
 
 def validate_rates(value):
@@ -58,19 +62,24 @@ class ModelPrices:
 
 
 def official_prices(provider, model, base_url):
-    try:
-        url = urlsplit(base_url)
-        official = (provider.strip().lower() in {'openai', 'deepseek'} and url.scheme == 'https'
-                    and url.hostname == 'api.deepseek.com' and url.port in (None, 443)
-                    and url.path.rstrip('/') in {'', '/v1', '/beta'}
-                    and not (url.username or url.password or url.query or url.fragment))
-    except (ValueError, AttributeError):
+    from .deepseek_tools import is_official_deepseek_base_url
+
+    if (not isinstance(provider, str) or provider.strip().lower() not in {'openai', 'deepseek'}
+            or not is_official_deepseek_base_url(base_url)):
         return None
-    if official and model in {'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'}:
+    if model in {'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'}:
         return ModelPrices(('2', '8', '0.04'), ('1', '4', '0.02'))
-    if official and model == 'deepseek-v4-pro':
+    if model == 'deepseek-v4-pro':
         return ModelPrices(('9', '27', '0.30'), ('4.5', '13.5', '0.15'))
     return None
+
+
+def deepseek_tool_cost(tool, quantity):
+    """按刊例价计算。数量分别为成功页数、计费秒数和成功抓取次数。"""
+    if type(quantity) is not int or quantity < 0 or not isinstance(tool, str) or tool not in _DEEPSEEK_TOOL_PRICES:
+        return None
+    price, units = _DEEPSEEK_TOOL_PRICES[tool]
+    return {'currency': 'CNY', 'amount': format(price * quantity / units, 'f') if quantity else '0'}
 
 
 def calculate_cost(usage, cache, rates):

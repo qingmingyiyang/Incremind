@@ -1,4 +1,5 @@
 import { readStoredJson, writeStoredJson, removeStoredItem } from '../lib/browserStorage';
+import { saveBlob } from '../lib/saveBlob';
 
 const SLOT = 'chriptmas-server-device';
 let inMemory = null;
@@ -137,12 +138,6 @@ export async function downloadResponseBlob(response, name, isCurrent = () => tru
   const length = response.headers.get('content-length');
   if ((!encoding || encoding.toLowerCase() === 'identity') && length !== null
     && (!/^\d+$/.test(length) || Number(length) !== blob.size)) throw new Error('device_download_size_mismatch');
-  const link = document.createElement('a'), href = URL.createObjectURL(blob);
-  try {
-    link.href = href; link.download = name || '原件'; link.rel = 'noreferrer';
-    document.body.appendChild(link); link.click();
-    return { size_bytes: blob.size, filename: link.download };
-  } finally {
-    link.remove(); setTimeout(() => URL.revokeObjectURL(href), 1000);
-  }
+  return saveBlob(blob, name, { android: isAndroidWorkbench() || readDeviceCredential()?.mobile === true,
+    isCurrent: () => revision === spaceRevision && isCurrent(), signal });
 }

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from .external_workspace import validate_memory_mcp_config
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 CODEX_NETWORK_ENV = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
@@ -82,7 +82,7 @@ def build_launch_plan(executor, *, cli_version, executable, cwd, task, mcp_confi
         if (preset != 'folder' or not _path(material_directory)
                 or material_directory.parent != cwd / 'agent_workspaces'):
             raise ValueError('external_adapter_request_invalid')
-        stdin_text = get('external_task_input', version='@1')(task,
+        stdin_text = get('external_task_input', version=PINNED_VERSIONS['external_task_input']['version'])(task,
             material_directory.relative_to(cwd).as_posix())
         input_policy = 'external_task_input@1'
     version = re.fullmatch(r'([0-9]{1,10})\.([0-9]{1,10})\.([0-9]{1,10})', cli_version) if isinstance(cli_version, str) else None

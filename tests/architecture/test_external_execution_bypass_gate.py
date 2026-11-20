@@ -401,7 +401,8 @@ FROZEN_KEYS: tuple[Sink, ...] = (
     ('src/core/product_core/transcript_summary_adapter.py', '_run_command', 'subprocess', 1, 'subprocess.run'),
     ('src/core/product_core/video_audio_extractor.py', '_run_command', 'subprocess', 1, 'subprocess.run'),
     ('src/core/product_core/video_link_adapter.py', '_run_subprocess', 'subprocess', 1, 'subprocess.run'),
-    ('src/backend/api/tokenhub_asr_provider.py', '_http_call', 'urllib_request', 1, 'urllib.request.urlopen'),
+    # 0a45c904：同一历史发送导线改用有界流式读取，保留历史债务归属。
+    ('src/backend/api/tokenhub_asr_provider.py', '_http_call', 'http_client_request', 1, 'client.stream'),
 )
 
 
@@ -530,6 +531,30 @@ APPROVED_USER_DOWNLOAD_SINKS = frozenset({
 })
 
 
+# 后续已批准功能的精确导线；登记不代表已经迁入 EffectRunner。
+APPROVED_PRODUCT_EXTENSION_SINKS = frozenset({
+    # c7aa7933：DeepSeek 分片转写沿用真实绑定、外发租约和计费回执。
+    ('src/backend/api/deepseek_asr_provider.py', '_post_audio', 'http_client_request', 1, 'client.stream'),
+    # 07e60105：官方向量权重安装，不传用户材料。
+    ('src/backend/memory_app/local_vector_assets.py', '_download', 'urllib_request', 1, 'urllib.request.urlopen'),
+    # 95ee30e8 / 547f39c9：父进程持有隔离生命周期，启动子进程经专用握手。
+    ('src/backend/memory_app/v2/_external_linux_bootstrap.py', 'launch', 'subprocess', 1, 'subprocess.Popen'),
+    ('src/backend/memory_app/v2/_external_process_bootstrap.py', 'main', 'subprocess', 1, 'subprocess.Popen'),
+    ('src/backend/memory_app/v2/external_process.py', 'run_process', 'subprocess', 1, 'subprocess.Popen'),
+    # 88f11681：ASGITransport 内部调用，调用前后复核真实 native lease。
+    ('src/backend/memory_app/v2/native_mcp.py', 'NativeMcp.__init__.call_tool', 'http_client_request', 1, 'client.post'),
+    # e4d5fd95 / 6dd1e677：图片网关保留外发 guard 和 wire_attempt_sink。
+    ('src/backend/shared/llm/deepseek_tools.py', 'DeepSeekOcrGateway.complete_structured_with_usage.wire', 'http_client_request', 1, 'client.post'),
+    ('src/backend/shared/llm/oxr_gateway.py', 'OxrImageGateway.complete_structured_with_usage.wire', 'http_client_request', 1, 'client.post'),
+    # cfd7ac36：调用方执行 URL、来源外发和凭据授权，再记录抓取回执。
+    ('src/backend/shared/llm/deepseek_tools.py', 'fetch_markdown', 'http_client_request', 1, 'client.post'),
+    # f3e690f4：明确启用的后台请求沿用同一次真实模型尝试。
+    ('src/backend/shared/llm/openai_responses.py', 'ResponsesCompletion._background_stream', 'http_client_request', 1, 'client.stream'),
+    # d27c828e / 18c0fbfd：共享搜索先脱敏，在计费尝试内预留并复核 current。
+    ('src/backend/video_summary/infrastructure/litellm_web_search.py', 'BraveWebSearchGateway.send', 'http_client_request', 1, 'client.stream'),
+})
+
+
 def _function_named(tree: ast.AST, name: str) -> ast.FunctionDef:
     for node in tree.body if isinstance(tree, ast.Module) else ():
         if isinstance(node, ast.FunctionDef) and node.name == name:
@@ -547,11 +572,19 @@ def test_external_execution_bypass_freeze_gate_matches_explicit_inventory() -> N
         | APPROVED_STEWARD_DECOMPOSITION_SINKS
         | APPROVED_MEMORY_APP_ADAPTER_SINKS
         | APPROVED_USER_DOWNLOAD_SINKS
+        | APPROVED_PRODUCT_EXTENSION_SINKS
     )
     assert not (set(FROZEN_EXISTING_EXTERNAL_SINKS) & APPROVED_EFFECT_HANDLER_SINKS)
     assert not (set(FROZEN_EXISTING_EXTERNAL_SINKS) & APPROVED_LOCAL_COORDINATION_SINKS)
     assert APPROVED_EFFECT_HANDLER_SINKS.isdisjoint(APPROVED_LOCAL_COORDINATION_SINKS)
     assert APPROVED_INTERACTIVE_SESSION_SINKS.isdisjoint(FROZEN_EXISTING_EXTERNAL_SINKS)
+    assert APPROVED_PRODUCT_EXTENSION_SINKS.isdisjoint(FROZEN_EXISTING_EXTERNAL_SINKS)
+    assert APPROVED_PRODUCT_EXTENSION_SINKS.isdisjoint(APPROVED_EFFECT_HANDLER_SINKS)
+    assert APPROVED_PRODUCT_EXTENSION_SINKS.isdisjoint(APPROVED_INTERACTIVE_SESSION_SINKS)
+    assert APPROVED_PRODUCT_EXTENSION_SINKS.isdisjoint(APPROVED_LOCAL_COORDINATION_SINKS)
+    assert APPROVED_PRODUCT_EXTENSION_SINKS.isdisjoint(APPROVED_STEWARD_DECOMPOSITION_SINKS)
+    assert APPROVED_PRODUCT_EXTENSION_SINKS.isdisjoint(APPROVED_MEMORY_APP_ADAPTER_SINKS)
+    assert APPROVED_PRODUCT_EXTENSION_SINKS.isdisjoint(APPROVED_USER_DOWNLOAD_SINKS)
     assert len(FROZEN_EXISTING_EXTERNAL_SINKS) == EXPECTED_FROZEN_KEY_COUNT
 
 

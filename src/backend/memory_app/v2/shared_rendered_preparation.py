@@ -4,7 +4,9 @@ from copy import deepcopy
 from threading import get_ident
 
 from backend.recognition import RecognitionConflict, WorkScope
-from backend.recognition_retrieval.service import _entry, _required_string
+from backend.recognition_retrieval.service import (
+    RenderedEmbeddingBatch as RenderedEmbeddingBatch, _entry as _entry, _required_string,
+)
 from core.document_engine import SQLiteDocumentRepository
 from core.search_and_recall.evidence_windows import EvidenceWindow
 from ..context_adapter import format_recognition_content
@@ -18,30 +20,6 @@ from .shared_vector_keys import rendered_chunk_text
 
 _CURRENT = ContextVar('shared_rendered_wire_preparation', default=None)
 _PREPARED = {}
-
-
-class RenderedEmbeddingBatch:
-    # 沿原检索器规范化比较缓存输入，原文与坐标仍保留在候选里。
-    def __init__(self, entries):
-        normalized = [_entry(entry) for entry in entries]
-        self._entries = {entry.id: entry for entry in normalized}
-        if len(self._entries) != len(entries):
-            raise RecognitionConflict('shared_rendered_input_batch_changed')
-        self._seen, self._missing = set(), []
-
-    def observe(self, entry, cached):
-        expected = self._entries.get(entry.id)
-        if (expected is None or entry.id in self._seen
-                or any(getattr(entry, field) != getattr(expected, field)
-                    for field in ('id', 'revision', 'project_id', 'content'))):
-            raise RecognitionConflict('shared_rendered_input_batch_changed')
-        self._seen.add(entry.id)
-        if cached is None:
-            self._missing.append(entry.id)
-
-    @property
-    def missing_ids(self):
-        return tuple(self._missing)
 
 
 def _query_current(query):

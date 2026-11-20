@@ -41,8 +41,11 @@ def half_life_days(count, project_id):
 def decayed_score(payload, now):
     from backend.memory_app.v2.policies import get
     from backend.memory_app.v2.policies.types import StrengthInput
-    return get('strength')(StrengthInput(payload['count'], payload['project_id'],
-        payload['score'], timestamp(payload['updated_at'], now), now)).score
+    agent_count = payload.get('agent_count', 0)
+    if type(agent_count) is not int or not 0 <= agent_count <= payload['count']:
+        raise ValueError('invalid_agent_use_count')
+    return get('strength')(StrengthInput(payload['count'] - agent_count, payload['project_id'],
+        payload['score'], timestamp(payload['updated_at'], now), now, agent_count=agent_count)).score
 
 
 def recall_weight(records, kind, id):
@@ -112,6 +115,7 @@ class UsageStorage:
             updated = tx.put(collection, target.object_id, {
                 'project_id': project_id, 'score': score, 'count': uses, 'updated_at': now.isoformat(),
                 'events': events[-64:], 'older_count': older_count,
+                **({'agent_count': baseline['agent_count']} if 'agent_count' in baseline else {}),
             }, expected_revision=current.revision if current is not None else 0)
             if on_recorded is not None:
                 on_recorded(tx, canonical, target, now)

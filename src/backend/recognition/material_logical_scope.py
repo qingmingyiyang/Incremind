@@ -283,7 +283,7 @@ def _unmarked_origin(reader, material_type, identity, seen=()):
 
 
 def _confirmed_source_scope(reader, identity, project_id, namespace_id):
-    from backend.memory_app.original_sources import alias
+    from .original_sources import alias
     from .external_turn_facts import source_store
     from .service import WorkScope
     store = source_store(reader)

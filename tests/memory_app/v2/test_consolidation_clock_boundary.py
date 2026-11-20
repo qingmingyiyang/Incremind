@@ -3,8 +3,9 @@ from datetime import datetime, timedelta, timezone
 from threading import Event, Thread, current_thread
 
 import pytest
+from fastapi import HTTPException
 
-from backend.memory_app.v2.consolidation import Consolidation
+from backend.memory_app.v2.consolidation import Consolidation, project_run_key
 from backend.memory_app.v2.daily import DailyJobs
 from backend.memory_app.v2.learning_events import COLLECTION
 from backend.memory_app.v2.policies import override
@@ -60,7 +61,7 @@ def test_completed_project_counts_only_time_after_its_atomic_completion(tmp_path
         callbacks[0]()
         # The real Consolidation transaction commits its job and reset together.
         assert records.read('v2_consolidation_jobs', request['job_id']).payload['status'] == 'completed'
-        assert records.read('v2_consolidation_runs', clock.utc().date().isoformat()).payload['status'] == 'completed'
+        assert records.read('v2_consolidation_runs', project_run_key(clock.utc().date().isoformat(), 'alpha')).payload['status'] == 'completed'
         reset = records.read(COLLECTION, 'alpha').payload
         assert reset['score'] == reset['run_seconds'] == 0
         assert len(reset['seen_event_ids']) == 7
@@ -69,6 +70,71 @@ def test_completed_project_counts_only_time_after_its_atomic_completion(tmp_path
         assert states['alpha']['score'] == 0 and states['beta']['score'] == 1
         assert states['beta']['run_seconds'] == pytest.approx(180.047 + after_completion)
         assert states['alpha']['run_seconds'] == pytest.approx(after_completion)
+
+
+def test_manual_and_scheduled_runs_share_each_project_allowance_until_next_day(tmp_path):
+    records = SQLiteStructuredRecordStore(tmp_path / 'project-budget.sqlite3')
+    service = RecognitionService(records)
+    conso = Consolidation(records, service, SQLiteDocumentRepository(records))
+    clock = ConsistentClock()
+    conso.now = clock.utc
+    long_project = 'p' * 128
+    for project in ('alpha', 'beta', long_project):
+        publish_and_correct(service, project, 0)
+    callbacks = []
+
+    conso.request('alpha', callbacks.append)
+    assert conso.run('alpha')['replayed'] is True
+    assert conso.run('beta')['status'] == 'completed'
+    assert conso.run()['status'] == 'completed'
+    for project in ('beta', long_project):
+        with pytest.raises(HTTPException, match='consolidate_limit'):
+            conso.request(project, callbacks.append)
+    callbacks[0]()
+    assert conso.run()['replayed'] is True
+    assert len(records.list('v2_consolidation_runs')) == 3
+
+    clock.seconds += 86400
+    assert conso.run()['status'] == 'completed'
+    assert len(records.list('v2_consolidation_runs')) == 6
+
+
+def test_legacy_completed_run_preserves_the_upgrade_day_allowance(tmp_path):
+    records = SQLiteStructuredRecordStore(tmp_path / 'legacy-budget.sqlite3')
+    service = RecognitionService(records)
+    clock = ConsistentClock()
+    conso = Consolidation(records, service, SQLiteDocumentRepository(records), now=clock.utc)
+    legacy_day = clock.utc().date().isoformat()
+    with records.begin() as transaction:
+        transaction.put('v2_consolidation_runs', legacy_day, {'status': 'completed'}, expected_revision=0)
+        transaction.commit()
+
+    assert conso.status('alpha')['limit'] is True
+    assert conso.run('alpha')['replayed'] is True
+    with pytest.raises(HTTPException, match='consolidate_limit'):
+        conso.request('beta', pytest.fail)
+    clock.seconds += 86400
+    assert conso.run('alpha')['status'] == 'completed'
+    assert records.read('v2_consolidation_runs', legacy_day).payload == {'status': 'completed'}
+
+
+def test_expired_day_callback_ends_its_job_and_keeps_new_day_reservation(tmp_path):
+    records = SQLiteStructuredRecordStore(tmp_path / 'midnight-budget.sqlite3')
+    service = RecognitionService(records)
+    clock = ConsistentClock()
+    conso = Consolidation(records, service, SQLiteDocumentRepository(records), now=clock.utc)
+    callbacks = []
+    old = conso.request('alpha', callbacks.append)['job_id']
+    clock.seconds += 86400
+    new = conso.request('alpha', callbacks.append)['job_id']
+
+    from backend.recognition import RecognitionConflict
+    with pytest.raises(RecognitionConflict, match='consolidation_run_taken_over'):
+        callbacks[0]()
+    assert records.read('v2_consolidation_jobs', old).payload['status'] == 'failed'
+    assert conso.status('alpha')['job_id'] == new
+    callbacks[1]()
+    assert records.read('v2_consolidation_jobs', new).payload['status'] == 'completed'
 
 
 def test_completion_helper_is_project_specific_and_restart_ignores_old_monotonic_cursor(tmp_path):

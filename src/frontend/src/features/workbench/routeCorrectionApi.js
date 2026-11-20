@@ -1,6 +1,6 @@
 import { productFetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 
 async function request(path, body, signal) {
   const response = await productFetch(libraryBackendUrl(`/api/v2/workbench/${path}`), {

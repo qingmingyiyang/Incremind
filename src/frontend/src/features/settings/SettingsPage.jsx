@@ -1,9 +1,10 @@
 import { formatBytes } from '../../shared/lib/formatBytes';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
-import { Row, Switch, StatusDot, Icon } from '../../shared/ui';
+import { Row, Switch, StatusDot, Icon, Button } from '../../shared/ui';
 import { ChatGPTSubscriptionSettings } from '../../shared/ui/ChatGPTSubscriptionSettings';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
-import { readDeviceCredential, userStorageKey } from '../../shared/api/deviceTransport';
+import { userStorageKey } from '../../shared/api/deviceTransport';
+import { clientCapabilities } from '../../shared/lib/clientCapabilities';
 import { PROJECT_TEMPLATES } from '../../shared/lib/projectTemplates';
 import { beginCredentialDraft, completeCredentialDraft, editCredentialDraft, receiveCredentialDraft, reviewCredentialDraft, submitCredentialDraft } from './credentialDraft';
 import { REMOTE_PROCESSING_HINT, PRIVATE_MATERIAL_HINT, LOCAL_GENERATION_HINT, LOCAL_VECTOR_HINT } from '../../shared/lib/privacyMessages';
@@ -14,12 +15,14 @@ import { ProjectScenes } from './ProjectScenes';
 import { SharedProjectManagement } from '../shared-projects/SharedProjectManagement';
 import { SettingsData } from './SettingsData';
 import { SettingsDevices } from './SettingsDevices';
+import { SkillSyncSettings } from './SkillSyncSettings';
 import { ExternalAgentSettings } from './ExternalAgentSettings';
 import { SkillExports } from './SkillExports';
 import { ProviderStoreField } from './ProviderStoreField';
 import { PlatformSessionSettings } from './PlatformSessionSettings';
 import { AsrLexicon } from './AsrLexicon';
 import { AsrCredentialSettings } from './AsrCredentialSettings';
+import { LocalAsrSettings } from './LocalAsrSettings';
 import { PurposeTest } from './PurposeTest';
 import { QuickSettings } from './QuickSettings';
 import { EgressSwitch } from './EgressSwitch';
@@ -31,7 +34,10 @@ import { RecentModelUsage } from './RecentModelUsage';
 import { formatReceiptCost, ReceiptInspection, ReceiptScopeNote, useMonthlyUsage } from './ReceiptInspection';
 import { SettingsQuestion } from './SettingsQuestion';
 import { localBaseUrlForMode } from './modelEndpoint';
-import { applyTheme, readStoredTheme } from '../rebuild/themeBootstrap';
+import { applyTheme, readStoredTheme } from './themeBootstrap';
+import { SettingsHome } from './SettingsHome';
+import { saveEgress } from './modelEgress';
+import { DEEPSEEK_ASR, HY_ASR, personalDeepSeekGeneration } from './deepseekPurpose';
 import './Settings.css';
 
 const groups = { model: '模型', connect: '连接', project: '项目', privacy: '隐私', data: '数据', devices: '设备' };
@@ -40,7 +46,7 @@ const groupIcons = { model: 'pattern', connect: 'link', project: 'library', priv
 const purposeIcons = { generation: 'pattern', asr: 'mic', embedding: 'library', rerank: 'related', search: 'search', vision: 'book' };
 function SettingsGlyph({ name, text }) { return <span className="settings-glyph" aria-hidden="true">{text || <Icon name={name} size={18}/>}</span>; }
 function SettingName({ label }) { return <span>{label}</span>; }
-function ModelSummary({ children, configured }) { return <span aria-hidden="true" className="settings-model-summary"><StatusDot state={configured ? 'done' : 'unverified'}/>{children}</span>; }
+function ModelSummary({ children, configured }) { return <span aria-hidden="true" className="settings-model-summary"><StatusDot state={configured ? 'done' : 'unverified'}/><span data-user-content="">{children}</span></span>; }
 function AccessibleModelSummary({ value }) { return <span className="settings-accessible-summary" role="status" aria-label={value}/>; }
 function Expander({ open, onOpen }) { return <button type="button" className="settings-chevron" aria-label="展开" aria-expanded={open} onClick={onOpen}><Icon name="chevron-down" size={16}/></button>; }
 const PanelSaveContext = createContext(null);
@@ -49,7 +55,7 @@ function usePanelSave(part, save, acceptParent) {
   const panel = useContext(PanelSaveContext);
   useEffect(() => { panel.current.set(part, { save, acceptParent }); return () => { panel.current.delete(part); }; }, [panel, part, save, acceptParent]);
 }
-function ModelPanel({ children, row, purpose, modeRevision, modeSelection, api, run, busy }) {
+export function ModelPanel({ children, row, purpose, modeRevision, modeSelection, api, run, busy }) {
   const commands = useRef(new Map()), [saved, setSaved] = useState(false), timer = useRef(null);
   const gate = useRequestScope(purpose), scope = gate.scope;
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -91,11 +97,14 @@ function ModelPanel({ children, row, purpose, modeRevision, modeSelection, api, 
     }}>{children}{(!row.server_managed || purpose === 'generation') && <div className="settings-save"><button type="submit" title={`模型 r${row.revision ?? row.settings_revision ?? '—'} · 快模型 r${row.fast_model?.revision ?? '—'} · 单价 r${row.pricing?.revision ?? '—'}`} disabled={busy}>{saved ? '✓ 已保存' : '保存'}</button></div>}
   </form></PanelSaveContext.Provider>;
 }
-export default function SettingsPage({ projectId = 'default', initialSection = 'model', initialPurpose, expandProject, createProject, api = settingsApi }) {
-  const showAgentTools = !readDeviceCredential()?.mobile;
-  const [section, setSection] = useState(initialSection === 'websites' ? 'connect' : initialSection in groups ? initialSection : 'model');
+// 地址里的 section 决定打开哪一组；home 是设置首屏，地址不带 section 时由路由传入
+const sectionFor = value => value === 'websites' ? 'connect' : value === 'home' || Object.hasOwn(groups, value) ? value : 'model';
+export default function SettingsPage({ projectId = 'default', initialSection = 'model', initialPurpose, initialFocus, initialPlatform, onReturnReceipt, expandProject, createProject, api = settingsApi }) {
+  const [section, setSection] = useState(sectionFor(initialSection));
   const [modelFocus, setModelFocus] = useState(initialPurpose || null);
-  useEffect(() => { setSection(initialSection === 'websites' ? 'connect' : initialSection in groups ? initialSection : 'model'); }, [initialSection]);
+  // 从首屏常用按钮进入时，目标组展开对应的一行
+  const [intent, setIntent] = useState(null);
+  useEffect(() => { setSection(sectionFor(initialSection)); setIntent(null); }, [initialSection]);
   useEffect(() => { setModelFocus(initialPurpose || null); }, [initialPurpose]);
   const [theme, setTheme] = useState(readStoredTheme);
   const [value, setValue] = useState(null), [projects, setProjects] = useState([]), [refresh, setRefresh] = useState(0);
@@ -114,12 +123,7 @@ export default function SettingsPage({ projectId = 'default', initialSection = '
       if (gate.isCurrent(token)) { setValue(settings); setProjects(list.items || []); }
     }).catch(() => { if (gate.isCurrent(token)) setError('读取未完成 · 重试'); });
   }, [api, projectId, refresh]);
-  useEffect(() => {
-    const embedding = value?.model?.embedding, local = embedding?.local;
-    if (!['loading', 'unloading'].includes(local?.runtime_status) && local?.status !== 'installing' && !(embedding?.mode === 'local' && local?.runtime_status === 'loaded' && local?.status === 'ready' && local?.index && local.index.done < local.index.total && !local.index_reason_code)) return;
-    const timer = setInterval(() => setRefresh(old => old + 1), 1000);
-    return () => clearInterval(timer);
-  }, [value?.model?.embedding?.mode, value?.model?.embedding?.local]);
+  useEmbeddingRefresh(value?.model?.embedding, setRefresh);
   async function run(operation) {
     if (busy) return;
     const token = gate.issue('write', scope);
@@ -138,27 +142,46 @@ export default function SettingsPage({ projectId = 'default', initialSection = '
       }
     }
   }
-  return <div className="settings-page"><nav aria-label="设置分组">{Object.entries(groups).map(([key, label]) => <button type="button" key={key} aria-pressed={section === key} onClick={() => setSection(key)}><Icon name={groupIcons[key]} size={17}/>{label}</button>)}
+  const home = section === 'home';
+  const actionFor = name => intent?.section === name ? intent.action : name === 'connect' ? initialPlatform : undefined;
+  function enter(next, action) {
+    setIntent(action ? { section: next, action } : null);
+    if (next === 'model') setModelFocus(action || null);
+    setSection(next);
+  }
+  // 首屏不显示分组栏；进入某一组后沿用原页面，另加一个返回首屏的入口
+  return <div className={home ? 'settings-page settings-page-home' : 'settings-page'}>{!home && <nav aria-label="设置分组">{Object.entries(groups).map(([key, label]) => <button type="button" key={key} aria-pressed={section === key} onClick={() => { setIntent(null); setSection(key); }}><Icon name={groupIcons[key]} size={17}/>{label}</button>)}
     <div role="group" aria-label="主题" className="settings-theme">{[['light', '浅色', 'sun'], ['system', '跟随系统', 'settings'], ['dark', '深色', 'moon']].map(([key, label, icon]) =>
-      <button type="button" key={key} aria-label={label} title={label} aria-pressed={theme === key} onClick={() => setTheme(applyTheme(key))}><Icon name={icon} size={16}/></button>)}</div></nav>
-    <main>{error && <p role="alert">{error} <button type="button" onClick={() => { setError(''); setRefresh(old => old + 1); }}>重试</button></p>}{!value ? <span role="status">读取中</span> : <>
+      <button type="button" key={key} aria-label={label} title={label} aria-pressed={theme === key} onClick={() => setTheme(applyTheme(key))}><Icon name={icon} size={16}/></button>)}</div></nav>}
+    <main>{!home && <Button variant="outline" className="settings-back" aria-label={onReturnReceipt ? '返回回执' : '返回'} title={onReturnReceipt ? '返回回执' : '返回'} onClick={() => { if (onReturnReceipt) onReturnReceipt(); else { setIntent(null); setSection('home'); } }}><Icon name="chevron-left" size={18}/></Button>}
+      {error && <p role="alert">{error} <Button variant="link" onClick={() => { setError(''); setRefresh(old => old + 1); }}>重试</Button></p>}{!value ? <span role="status">读取中</span> : <>
+      {home && <SettingsHome value={value} projects={projects} groups={groups} api={api} run={run} busy={busy} onEnter={enter}/>}
       {section === 'model' && <ModelRows key={`${projectId}:${JSON.stringify(Object.values(value.model).map(row => row?.server_model_binding))}`} projectId={projectId} model={value.model} focus={modelFocus} onRecords={() => setSection('privacy')} api={api} busy={busy} run={run} reload={() => setRefresh(old => old + 1)}/>}
-      {section === 'connect' && <ConnectionRows key={projectId} projectId={projectId} value={value} api={api} run={run} busy={busy} showAgentTools={showAgentTools} onConfigureGeneration={() => { setSection('model'); setModelFocus('generation'); }}/>}
-      {section === 'privacy' && <PrivacyRows key={projectId} model={value.model} externalAgent={showAgentTools ? value.external_agent || { allow_remote: false, clients: {} } : null} privacy={value.privacy} projects={projects} api={api} run={run} busy={busy}/>}
-      {section === 'project' && <><ProjectRows key={projectId} projectId={projectId} projects={projects} expandProject={expandProject} openCreation={createProject} api={api} run={run} busy={busy} showAgentTools={showAgentTools}/><SharedProjectManagement/></>}
-      {section === 'data' && <SettingsData projectId={projectId} scheduleRefresh={scheduleRefresh}/>}
-      {section === 'devices' && <SettingsDevices key={projectId} projectId={projectId}/>}
-      <QuickSettings key={`quick:${projectId}`} value={value} projects={projects} api={api} run={run} busy={busy} showAgentTools={showAgentTools}
+      {section === 'connect' && <ConnectionRows key={projectId} projectId={projectId} value={value} api={api} run={run} busy={busy} focus={initialFocus} openPlatform={actionFor('connect')} onConfigureGeneration={() => { setSection('model'); setModelFocus('generation'); }}/>}
+      {section === 'privacy' && <PrivacyRows key={projectId} model={value.model} externalAgent={value.external_agent} privacy={value.privacy} projects={projects} api={api} run={run} busy={busy}/>}
+      {section === 'project' && <><ProjectRows key={projectId} projectId={projectId} projects={projects} expandProject={expandProject} openCreation={createProject} api={api} run={run} busy={busy}/>{clientCapabilities().userAdmin && <SharedProjectManagement/>}</>}
+      {section === 'data' && <SettingsData projectId={projectId} scheduleRefresh={scheduleRefresh} focusImport={actionFor('data') === 'import'}/>}
+      {section === 'devices' && <SettingsDevices key={projectId} projectId={projectId} pairOnOpen={actionFor('devices') === 'pair'}/>}
+      <QuickSettings key={`quick:${projectId}`} value={value} projects={projects} api={api} run={run} busy={busy}
         onBackupScheduleChange={() => setScheduleRefresh(value => value + 1)}/>
     </>}</main></div>;
 }
 
-function ConnectionRows({ projectId, value, api, run, busy, showAgentTools, onConfigureGeneration }) {
+function ConnectionRows({ projectId, value, api, run, busy, openPlatform, onConfigureGeneration, focus }) {
   const [open, setOpen] = useState(true);
-  return <div className="settings-connections">{showAgentTools && value.external_agent && <><h2 className="settings-caption">外部 agent</h2><div className="settings-card"><ExternalAgentSettings projectId={projectId} value={value.external_agent} proxy={value.external_proxy} expanded={open} onOpen={() => setOpen(old => !old)} onConfigureGeneration={onConfigureGeneration} api={api} run={run} busy={busy}/></div></>}<h2 className="settings-caption">网站</h2><PlatformSessionSettings/></div>;
+  return <div className="settings-connections">
+    {value.skill_sync && <SkillSyncSettings projectId={projectId} value={value.skill_sync} focus={focus === 'sync'}/>}
+    {clientCapabilities().externalAgent && value.external_agent && <>
+      <h2 className="settings-caption">外部 agent</h2>
+      <div className="settings-card"><ExternalAgentSettings projectId={projectId} value={value.external_agent} proxy={value.external_proxy}
+        expanded={open} onOpen={() => setOpen(old => !old)} onConfigureGeneration={onConfigureGeneration} api={api} run={run} busy={busy}/></div>
+    </>}
+    <h2 className="settings-caption">网站</h2><PlatformSessionSettings openPlatform={openPlatform}/>
+  </div>;
 }
 
-function ModelRows({ projectId, model, focus, onRecords, api, run, busy, reload }) {
+export function ModelRows({ projectId, model, focus, onRecords, api, run, busy, reload }) {
+  const { popupLogin } = clientCapabilities();
   const [open, setOpen] = useState(null), [modeView, setModeView] = useState(null), [test, setTest] = useState({});
   const [connections, setConnections] = useState(null), [connectionTarget, setConnectionTarget] = useState(null);
   const providerOperations = useProviderOperations();
@@ -174,20 +197,20 @@ function ModelRows({ projectId, model, focus, onRecords, api, run, busy, reload 
     const row = Array.from(modelArea.current?.querySelectorAll('[data-model-purpose]') || []).find(item => item.dataset.modelPurpose === purpose);
     focusControl(row?.querySelector('.ui-row-open'));
   }
-  useEffect(() => { if (focus) configurePurpose(focus); }, [focus]);
   function configureConnection(purpose) {
     setConnectionTarget({ purpose });
     setConnections(true);
     focusControl(connectionsButton.current);
   }
+  useEffect(() => {
+    if (focus === 'provider-connection') configureConnection('generation');
+    else if (focus) configurePurpose(focus);
+  }, [focus]);
   const actualMode = model.generation_mode.mode, mode = modeView || actualMode;
   const localState = localGenerationStatus(model.generation_mode.local_readiness);
   useEffect(() => { setModeView(null); }, [actualMode]);
   async function toggle(purpose, enabled) {
-    const row = model[purpose] || {revision:0, enabled:false, allow_remote:false};
-    if (purpose === 'asr') return run(() => enabled ? api.enableAsr() : api.disableAsr());
-    if (purpose === 'generation' && actualMode === 'subscription') return run(() => api.toggleSubscription(enabled, row.revision));
-    return run(() => api.saveModel({ purpose, serverManaged: row.server_managed === true, baseUrl: row.base_url, model: row.model, apiKey: '', enabled: enabled || row.enabled === true, allowRemote: enabled, expectedRevision: row.revision }));
+    return run(() => saveEgress(api, model, purpose, enabled));
   }
   function pickMode(next) {
     setModeView(next === 'subscription' ? next : null);
@@ -201,25 +224,35 @@ function ModelRows({ projectId, model, focus, onRecords, api, run, busy, reload 
     const enabled = asr ? row.enabled === true && row.egress_manifest?.consented === true : row.allow_remote === true;
     const sharedAsr = asr && row.server_managed;
     const changeOpen = () => setOpen(old => old === purpose ? null : purpose);
-    const summary = local ? model.generation_mode.local_model : [row.provider_name || row.provider, row.model].filter(Boolean).join(' · ') || '—';
+    const localAsr = asr && row.enabled === false;
+    const asrProvider = localAsr ? 'local' : row.provider_id === DEEPSEEK_ASR ? DEEPSEEK_ASR : HY_ASR;
+    const availableAsrProviders = [['local', '本机'], [HY_ASR, 'Hy-ASR'],
+      ...(asrProvider === DEEPSEEK_ASR || personalDeepSeekGeneration(model) ? [[DEEPSEEK_ASR, 'DeepSeek']] : [])];
+    const summary = local ? model.generation_mode.local_model : localAsr ? 'faster-whisper' : [row.provider_name || row.provider, row.model].filter(Boolean).join(' · ') || '—';
     const configured = Boolean(row.configured || row.status === 'ready' || asr && row.has_api_key);
-    const modeLabel = local ? '本机' : row.server_managed ? '服务器共享' : purpose === 'generation' && actualMode === 'subscription' ? '订阅' : 'API';
+    const modeLabel = local || localAsr ? '本机' : row.server_managed ? '服务器共享' : purpose === 'generation' && actualMode === 'subscription' ? '订阅' : 'API';
     const configLabel = local ? localState.label : row.provider_connection?.available === false ? '连接不可用' : asr && row.available === false ? '暂不可用' : configured ? '配置已保存' : '待接入';
     const details = `${modeLabel} · ${configLabel}${summary !== '—' ? ` · ${summary}` : ''}`;
     const currentTest = test[purpose]?.configuration === configurationIdentity(row) && test[purpose]?.mode === actualMode ? test[purpose].result : '';
     return <section key={purpose} className="settings-item" data-model-purpose={purpose}><Row dot={<SettingsGlyph name={purposeIcons[purpose]}/>} title={<SettingName label={label}/>} sub={<ModelSummary configured={configured}>{details}</ModelSummary>} expanded={open === purpose} onOpen={changeOpen} trailing={<><AccessibleModelSummary value={details}/>{!configured && !local && !sharedAsr && <button type="button" className="settings-connect" onClick={changeOpen}>接入</button>}<EgressSwitch label={`${label}外发`} aria-describedby={egressHintId} title={sharedAsr && row.available === false ? '共享转写缺少运行条件' : local ? LOCAL_GENERATION_HINT : REMOTE_PROCESSING_HINT} checked={!local && enabled} disabled={busy || local || sharedAsr && row.available === false && !enabled} onChange={next => toggle(purpose, next)}/><Expander open={open === purpose} onOpen={changeOpen}/></>}/>
       {open === purpose && <div className="settings-expand">
-        {purpose === 'generation' && !row.server_managed && <div role="group" aria-label="方式" className="settings-modes">{[['api', 'API'], ['subscription', '订阅'], ['local', '本机']].map(([key, name]) => <button type="button" key={key} title={key === 'local' ? [LOCAL_GENERATION_HINT, localState.detail].filter(Boolean).join(' ') : undefined} aria-pressed={mode === key} disabled={busy || key === 'local' && !localState.selectable} onClick={() => pickMode(key)}>{name}</button>)}</div>}
-        {purpose === 'generation' && mode === 'subscription' && <ChatGPTSubscriptionSettings showEgressSwitch={false} onChanged={reload}/>}
+        {purpose === 'generation' && !row.server_managed && <div role="group" aria-label="方式" className="settings-modes">{[['api', 'API'], ...(popupLogin ? [['subscription', '订阅']] : []), ['local', '本机']].map(([key, name]) => <button type="button" key={key} title={key === 'local' ? [LOCAL_GENERATION_HINT, localState.detail].filter(Boolean).join(' ') : undefined} aria-pressed={mode === key} disabled={busy || key === 'local' && !localState.selectable} onClick={() => pickMode(key)}>{name}</button>)}</div>}
+        {purpose === 'generation' && mode === 'subscription' && popupLogin && <ChatGPTSubscriptionSettings showEgressSwitch={false} onChanged={reload}/>}
         {purpose === 'generation' && !row.server_managed && <Row readOnly title={model.generation_mode.local_model} meta={localState.label} sub={localState.detail || '沿现有模型目录手动维护资源'}/>}
         {!asr && !row.server_managed && !(purpose === 'generation' && mode !== 'api') && <button type="button" className="settings-choose-connection" onClick={() => configureConnection(purpose)}>选择服务商</button>}
+        {asr && !sharedAsr && <div className="settings-modes" role="group" aria-label="转写方式">
+          {availableAsrProviders.map(([key, name]) => <Button key={key} variant="outline" aria-pressed={asrProvider === key} disabled={busy || typeof api.saveAsrProvider !== 'function'}
+            onClick={() => asrProvider !== key && run(() => api.saveAsrProvider(key === 'local' ? null : key))}>{name}</Button>)}
+        </div>}
         <ModelPanel key={`${purpose}:${mode}`} row={row} purpose={purpose} modeRevision={model.generation_mode.revision} modeSelection={model.generation_mode} api={api} run={run} busy={busy}>
-        {asr ? <AsrCredentialSettings row={row} api={api} onSaved={reload}/> : !(purpose === 'generation' && ['subscription', 'local'].includes(mode)) && <ModelFields key={`${purpose}:${purpose === 'generation' ? actualMode : ''}`} purpose={purpose} label={label} row={row} readonly={purpose === 'generation' && actualMode !== 'api'} busy={busy} api={api} run={run}/>}
+        {asr ? sharedAsr || asrProvider === HY_ASR ? <AsrCredentialSettings row={row} api={api} onSaved={reload}/>
+          : localAsr && typeof api.listLocalAsrModels === 'function' ? <LocalAsrSettings api={api} run={run} busy={busy}/> : null
+          : !(purpose === 'generation' && ['subscription', 'local'].includes(mode)) && <ModelFields key={`${purpose}:${purpose === 'generation' ? actualMode : ''}`} purpose={purpose} label={label} row={row} readonly={purpose === 'generation' && actualMode !== 'api'} busy={busy} api={api} run={run}/>}
         {purpose === 'generation' && <FastModelField key={`${mode}:${row.subscription_binding?.account}`} row={row} mode={actualMode} modeRevision={model.generation_mode.revision} api={api} run={run} busy={busy}/>}
         {purpose === 'generation' && <ProviderStoreField projectId={projectId} mode={mode} generationRevision={row.revision} modeRevision={model.generation_mode.revision} busy={busy}/>}
         {!asr && <PriceFields key={`${purpose}:${purpose === 'generation' ? mode : ''}:${row.subscription_binding?.account}`} purpose={purpose} label={label} row={row} modeRevision={model.generation_mode.revision} busy={busy} api={api} run={run}/>}
         </ModelPanel>
-        {asr && <>{sharedAsr && <Row readOnly title="共享转写" meta={row.available ? '按音频时长计费' : '缺少运行条件'} sub={row.available ? '中央服务与用途费率已配置 · 本人外发单独控制' : ({ server_model_metering_price_unavailable: '管理员尚未配置用途费率', server_asr_wire_owner_unavailable: '等待服务器运行接入', server_asr_protocol_unavailable: '分配的服务缺少已核验转写协议', server_model_purpose_unavailable: '尚未分配转写服务' })[row.unavailable_reason] || '检查服务器分配、费率与运行状态'}/>}<div className="settings-facts"><Row readOnly title="长音频" meta="60s · 重叠 5s"/><Row readOnly title="上限" meta={formatBytes(row.max_audio_bytes)}/></div><AsrLexicon projectId={projectId} api={api}/></>}
+        {asr && <>{sharedAsr && <Row readOnly title="共享转写" meta={row.available ? '按音频时长计费' : '缺少运行条件'} sub={row.available ? '中央服务与用途费率已配置 · 本人外发单独控制' : ({ server_model_metering_price_unavailable: '管理员尚未配置用途费率', server_asr_wire_owner_unavailable: '等待服务器运行接入', server_asr_protocol_unavailable: '分配的服务缺少已核验转写协议', server_model_purpose_unavailable: '尚未分配转写服务' })[row.unavailable_reason] || '检查服务器分配、费率与运行状态'}/>}<div className="settings-facts">{!localAsr && <><Row readOnly title="长音频" meta={`${row.chunk_duration_seconds || 60}s · 重叠 ${row.chunk_overlap_seconds ?? 5}s`}/><Row readOnly title="上限" meta={formatBytes(row.max_audio_bytes)}/></>}</div><AsrLexicon projectId={projectId} api={api}/></>}
         <div className="settings-test">{!asr && purpose !== 'search' && <button type="button" disabled={busy || row.server_managed || local && !localState.selectable} title={row.server_managed ? '服务器共享 API 通过实际任务校验' : undefined} onClick={() => run(async () => {
           if (local && localState.retry) await api.saveMode({ mode: 'local', localEnabled: true,
             localBaseUrl: model.generation_mode.local_base_url, expectedRevision: model.generation_mode.revision });
@@ -273,7 +306,7 @@ function FastModelField({ row, mode, modeRevision, api, run, busy }) {
         <option value="">主模型</option>{model && !catalog.some(item => item.id === model) && <option value={model}>{model}</option>}
         {catalog.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select>
       : <input aria-label="快模型" placeholder="主模型" value={model} disabled={busy} onChange={event => { if (!edited.current) baseline.current = { revision: row.fast_model?.revision ?? 0, parent: configurationIdentity(row), modeRevision }; edited.current = true; setModel(event.target.value); }}/>}</label>
-    {error && <p role="alert">{error} <button type="button" onClick={() => setRetry(old => old + 1)}>重试</button></p>}
+    {error && <p role="alert">{error} <Button variant="link" onClick={() => setRetry(old => old + 1)}>重试</Button></p>}
   </div>;
 }
 function VisionRow({ projectId, row = { mode: 'local', mode_revision: 0, local: { status: 'unavailable' } }, open, onOpen, onConnection, hintId, api, run, busy }) {
@@ -292,7 +325,15 @@ function VisionRow({ projectId, row = { mode: 'local', mode_revision: 0, local: 
       <PurposeTest purpose="vision" projectId={projectId} row={row} api={api} disabled={busy}/></div>}
   </section>;
 }
-function EmbeddingRow({ row = {}, open, onOpen, onConnection, hintId, api, run, busy }) {
+export function useEmbeddingRefresh(embedding, setRefresh) {
+  const local = embedding?.local;
+  useEffect(() => {
+    if (!['loading', 'unloading'].includes(local?.runtime_status) && local?.status !== 'installing' && !(embedding?.mode === 'local' && local?.runtime_status === 'loaded' && local?.status === 'ready' && local?.index && local.index.done < local.index.total && !local.index_reason_code)) return;
+    const timer = setInterval(() => setRefresh(old => old + 1), 1000);
+    return () => clearInterval(timer);
+  }, [embedding?.mode, local, setRefresh]);
+}
+export function EmbeddingRow({ row = {}, open, onOpen, onConnection, hintId, api, run, busy }) {
   const originalApi = api;
   if (row.server_managed) api = { ...api, saveModel: args => originalApi.saveModel({ ...args, serverManaged: true }) };
   const [test, setTest] = useState(null);
@@ -373,7 +414,7 @@ function ModelFields({ purpose, label, row, readonly, busy, run, api }) {
     {row.server_managed && <span className="settings-login-hint">服务器管理 · API 与单价由管理员配置</span>}
   </div>;
 }
-function PriceFields({ purpose, label, row, modeRevision, busy, run, api }) {
+export function PriceFields({ purpose, label, row, modeRevision, busy, run, api }) {
   const fields = { input_per_million: '输入', output_per_million: '输出', cache_read_per_million: '缓存命中' };
   const pricing = row.pricing ?? {};
   const [rates, setRates] = useState(Object.fromEntries(Object.keys(fields).map(key => [key, pricing.rates?.[key] ?? ''])));
@@ -402,7 +443,13 @@ function PriceFields({ purpose, label, row, modeRevision, busy, run, api }) {
     </fieldset>
   </div>;
 }
+export function PrivateSourceRow({ row, projectName, busy, onCancel }) {
+  return <Row readOnly title={row.title} sub={row.inherited ? '随项目保持私密' : row.type === 'recognition' ? '私密认识' : '私密原件'} meta={projectName}
+    trailing={!row.inherited && Number.isInteger(row.source_revision) && Number.isInteger(row.policy_revision)
+      && <button className="settings-cancel-private" type="button" disabled={busy} aria-label={`取消私密 · ${row.title}`} onClick={() => onCancel(row)}>取消私密</button>}/>;
+}
 function PrivacyRows({ model, externalAgent, privacy, projects, api, run, busy }) {
+  const showExternal = clientCapabilities().externalAgent;
   const [open, setOpen] = useState(null), [sources, setSources] = useState(null), [add, setAdd] = useState('');
   const [readError, setReadError] = useState(false), [refresh, setRefresh] = useState(0);
   const gate = useRequestScope('privacy'), scope = gate.scope;
@@ -416,24 +463,25 @@ function PrivacyRows({ model, externalAgent, privacy, projects, api, run, busy }
   const name = id => projects.find(row => row.id === id)?.name || id;
   async function show(key) { setOpen(old => old === key ? null : key); if (key === 'sources') await run(async () => setSources(await api.privateSources())); }
   return <>
-    {readError && <p role="alert">读取未完成 · 重试 <button type="button" onClick={() => setRefresh(old => old + 1)}>重试</button></p>}
+    {readError && <p role="alert">读取未完成 · 重试 <Button variant="link" onClick={() => setRefresh(old => old + 1)}>重试</Button></p>}
     <h2 className="settings-caption">范围</h2><div className="settings-card">
     <Row dot={<SettingsGlyph name="library"/>} readOnly title="私密项目" sub="取消项目私密后，普通资料按各用途的外发设置处理。单独设为私密的资料继续受保护。"/>
     <div className="settings-tags">{privacy.private_projects.map(id => <div className="settings-private-project" key={id}><span>{name(id)}</span><button type="button" disabled={busy} aria-label={`取消私密 · ${name(id)}`} onClick={() => run(() => api.savePrivacy(privacy.private_projects.filter(value => value !== id), privacy.revision))}>取消私密</button></div>)}
       <select aria-label="添加私密项目" title={PRIVATE_MATERIAL_HINT} value={add} disabled={busy} onChange={event => { const id = event.target.value; setAdd(''); if (id) run(() => api.savePrivacy([...privacy.private_projects, id], privacy.revision)); }}><option value="">添加私密项目</option>{projects.filter(row => !privacy.private_projects.includes(row.id) && row.id !== 'me' && row.id !== 'inbox').map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select>
     </div>
     <Row dot={<SettingsGlyph name="book"/>} title={<span title={PRIVATE_MATERIAL_HINT}>私密资料</span>} expanded={open === 'sources'} meta={sources ? String(sources.length) : '—'} onOpen={() => show('sources')}/>
-    {open === 'sources' && <div className="settings-expand">{(sources || []).map(row => <Row readOnly key={`${row.type}:${row.source_id}`} title={row.title} sub={row.inherited ? '随项目保持私密' : row.type === 'recognition' ? '私密认识' : '私密原件'} meta={name(row.project_id)} trailing={!row.inherited && Number.isInteger(row.source_revision) && Number.isInteger(row.policy_revision) && <button className="settings-cancel-private" type="button" disabled={busy} aria-label={`取消私密 · ${row.title}`} onClick={() => run(async () => { await api.cancelPrivate(row); setSources(await api.privateSources()); })}>取消私密</button>}/>)}</div>}
+    {open === 'sources' && <div className="settings-expand">{(sources || []).map(row => <PrivateSourceRow key={`${row.type}:${row.source_id}`} row={row} projectName={name(row.project_id)} busy={busy}
+      onCancel={value => run(async () => { await api.cancelPrivate(value); setSources(await api.privateSources()); })}/>)}</div>}
     </div>
-    <PrivacyMap model={model} externalAgent={externalAgent} privacy={privacy} projects={projects} api={api} run={run} busy={busy}/>
+    <PrivacyMap model={model} externalAgent={showExternal ? externalAgent || { allow_remote: false, clients: {} } : null} privacy={privacy} projects={projects} api={api} run={run} busy={busy}/>
     <h2 className="settings-caption">本月外发</h2><div className="settings-card settings-stats"><div><strong>{usage.data?.receipt_count ?? '—'}</strong><span>外发记录</span></div><div><strong>{formatReceiptCost(usage.data?.cost)}</strong><span>花费</span></div><div><strong>{privacy.private_projects.length} · {sources?.length ?? '—'}</strong><span>私密项目 · 资料数</span></div></div>
     <ReceiptScopeNote summary={usage.data}/>
-    {usage.data && <p className="settings-support-empty">已登记模型调用 {usage.data.model_call_count} 次{externalAgent && <> · 外部记忆交付 {usage.data.external_delivery_count} 次</>}</p>}
+    {usage.data && <p className="settings-support-empty">已登记模型调用 {usage.data.model_call_count} 次{showExternal && <> · 外部记忆交付 {usage.data.external_delivery_count} 次</>}</p>}
     {usage.error && <p role="alert">本月记录未读取 · <button type="button" onClick={usage.refresh}>重试</button></p>}
     <ReceiptInspection api={api} timezone={usage.timezone} month={usage.month} scopeKey={scope.key}/>
   </>;
 }
-function ProjectRows({ projectId, projects, expandProject, openCreation, api, run, busy, showAgentTools }) {
+function ProjectRows({ projectId, projects, expandProject, openCreation, api, run, busy }) {
   const [open, setOpen] = useState(expandProject || projectId || null), [newName, setNewName] = useState('');
   const [template, setTemplate] = useState(PROJECT_TEMPLATES[0]);
   const [creating, setCreating] = useState(openCreation === true), [created, setCreated] = useState(null);
@@ -490,7 +538,7 @@ function ProjectRows({ projectId, projects, expandProject, openCreation, api, ru
       {row.id !== 'me' && <ProjectFields key={`fields:${row.id}`} row={row} run={run} api={api} busy={busy}/>}
       {row.id !== 'inbox' && <ProjectConstraints key={row.id} projectId={row.id} api={api} onChanged={() => setRefresh(old => old + 1)}/>}
       <SettingsQuestion key={`question:${row.id}`} projectId={row.id} scenes={row.scenes || []}/>
-      {showAgentTools && row.id !== 'inbox' && <SkillExports key={`skills:${row.id}`} projectId={row.id} scenes={row.scenes || []}/>}
+      {row.id !== 'inbox' && clientCapabilities().skillExport && <SkillExports key={`skills:${row.id}`} projectId={row.id} scenes={row.scenes || []}/>}
     </section>}
   </section>)}</div></>;
 }

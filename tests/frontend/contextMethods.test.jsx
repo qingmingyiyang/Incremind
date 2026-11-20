@@ -1,47 +1,102 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { createServer } from 'node:net';
+import path from 'node:path';
 import { ContextPanel } from '@src/features/workbench/ContextPanel';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-const entry = { id: 'method-1', layer: 'insight', title: '留出换货余地', tokens: 32,
-  supplemented: true, object_revision: 2 };
-const receipt = { answer: '原回答', context: { entries: [entry],
-  feedback: { turn_id: 'turn-one', project_id: 'alpha' } } };
-const ok = value => ({ ok: true, status: 200, headers: new Headers({ 'Content-Type': 'application/json' }), json: async () => value });
+const repository = path.resolve(process.cwd(), '../..');
+const original = globalThis.electronAPI;
+let server, base;
+async function read(turn) {
+  const response = await fetch(`${base}/test/state/${turn}`);
+  expect(response.status).toBe(200);
+  return response.json();
+}
+beforeAll(async () => {
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address();
+  await new Promise(resolve => listener.close(resolve));
+  mkdirSync(path.join(repository, 'work'), { recursive: true });
+  const root = mkdtempSync(path.join(repository, 'work/CTX-'));
+  base = `http://127.0.0.1:${port}`;
+  server = spawn(path.join(repository, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python'),
+    [path.join(repository, 'tests/frontend/integration-context/server.py'), root, String(port)], {
+      cwd: repository, windowsHide: true, env: { ...process.env, CHRIPTMAS_APP_ROOT: root, PYTHONPATH: path.join(repository, 'src') },
+    });
+  let output = '';
+  for (const stream of [server.stdout, server.stderr]) stream.on('data', value => { output += value; });
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline && server.exitCode === null) {
+    try {
+      if ((await fetch(`${base}/test/state/turn-ask`, { signal: AbortSignal.timeout(1000) })).ok) {
+        globalThis.electronAPI = { backendBaseUrl: base };
+        return;
+      }
+    } catch { /* 等待自建样例服务 */ }
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  throw new Error(`上下文真实服务启动未完成 ${output}`);
+}, 100_000);
+afterEach(cleanup);
+afterAll(async () => {
+  globalThis.electronAPI = original;
+  if (server?.exitCode === null) {
+    const exited = once(server, 'exit');
+    try { await fetch(`${base}/test/release`, { method: 'POST' }); }
+    finally { server.stdin.end(); await exited; }
+  }
+});
+const strike = () => screen.getByRole('button', { name: '划掉 留出换货余地' });
+const entryRow = () => within(screen.getByLabelText('条目')).getByText('留出换货余地').closest('.ui-row');
+async function panel(turn, kind) {
+  const value = await read(turn);
+  const view = render(<ContextPanel kind={kind} receipt={value.receipt}/>);
+  fireEvent.click(screen.getByText('条目'));
+  await waitFor(() => expect(strike()).toBeEnabled());
+  return { ...value, view };
+}
 
 it.each(['ask', 'do'])('marks methods and persists a strike without mutating the %s receipt', async kind => {
-  const before = JSON.stringify(receipt);
-  const fetch = vi.fn().mockResolvedValueOnce(ok({ items: [] })).mockResolvedValue(ok({ id: 'strike-one', revision: 1 }));
-  vi.stubGlobal('fetch', fetch);
-  render(<ContextPanel kind={kind} receipt={receipt}/>);
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByText('条目'));
+  const turn = `turn-${kind}`, { receipt } = await panel(turn, kind);
   expect(screen.getByText('补')).toHaveClass('context-item-layer');
-  fireEvent.click(screen.getByRole('button', { name: '划掉 留出换货余地' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: '划掉 留出换货余地' })).toBeDisabled());
-  expect(screen.getByText('留出换货余地').closest('.ui-row')).toHaveClass('context-item-struck');
-  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ project_id: 'alpha', object_kind: 'recognition',
-    object_id: 'method-1', object_revision: 2, expected_revision: 0 });
-  expect(JSON.stringify(receipt)).toBe(before);
+  fireEvent.click(strike());
+  await waitFor(async () => expect((await read(turn)).feedback.some(item => item.turn_id === turn)).toBe(true));
+  await waitFor(() => expect(strike()).toBeDisabled());
+  expect(entryRow()).toHaveClass('context-item-struck');
+  const stored = await read(turn);
+  expect(stored.requests.filter(item => item.method === 'GET' && item.path.includes(turn))).toHaveLength(1);
+  expect(stored.requests.find(item => item.method === 'POST' && item.path.includes(turn)).body).toEqual({
+    project_id: 'alpha', object_kind: 'recognition', object_id: `method-${kind}`, object_revision: 2, expected_revision: 0 });
+  expect(stored.receipt).toEqual(receipt);
+  expect(stored.feedback.find(item => item.turn_id === turn)).toMatchObject({
+    project_id: 'alpha', object_kind: 'recognition', object_id: `method-${kind}`, object_revision: 2, action: 'strike' });
 });
 
 it('restores a persisted strike when reopening context', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({ items: [{ object_id: entry.id }] })));
+  const turn = 'turn-reopen', { view, receipt } = await panel(turn);
+  fireEvent.click(strike());
+  await waitFor(async () => expect((await read(turn)).feedback.some(item => item.turn_id === turn)).toBe(true));
+  view.unmount();
   render(<ContextPanel receipt={receipt}/>);
   fireEvent.click(screen.getByText('条目'));
-  await waitFor(() => expect(screen.getByRole('button', { name: '划掉 留出换货余地' })).toBeDisabled());
+  await waitFor(() => expect(entryRow()).toHaveClass('context-item-struck'));
+  expect(strike()).toBeDisabled();
 });
 
 it('ignores a late strike after changing the turn', async () => {
-  let finish;
-  vi.stubGlobal('fetch', vi.fn((url, options) => options.method
-    ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(ok({ items: [] }))));
-  const view = render(<ContextPanel receipt={receipt}/>);
-  fireEvent.click(screen.getByText('条目'));
-  fireEvent.click(screen.getByRole('button', { name: '划掉 留出换货余地' }));
-  const next = { context: { entries: [{ ...entry, id: 'next-method' }], feedback: { turn_id: 'turn-two', project_id: 'beta' } } };
-  view.rerender(<ContextPanel receipt={next}/>);
-  finish(ok({ id: 'strike-old', revision: 1 }));
-  await waitFor(() => expect(screen.getByRole('button', { name: '划掉 留出换货余地' })).not.toBeDisabled());
-  expect(screen.getByText('留出换货余地').closest('.ui-row')).not.toHaveClass('context-item-struck');
+  const { view } = await panel('turn-late');
+  fireEvent.click(strike());
+  await waitFor(async () => expect((await read('turn-late')).requests.some(item => item.path.includes('turn-late') && item.method === 'POST')).toBe(true));
+  const next = await read('turn-next');
+  view.rerender(<ContextPanel receipt={next.receipt}/>);
+  const released = await fetch(`${base}/test/release`, { method: 'POST' });
+  expect(released.status).toBe(200);
+  await waitFor(async () => expect((await read('turn-late')).feedback.some(item => item.turn_id === 'turn-late')).toBe(true));
+  await waitFor(() => expect(strike()).toBeEnabled());
+  expect(entryRow()).not.toHaveClass('context-item-struck');
+  expect((await read('turn-next')).feedback.filter(item => item.turn_id === 'turn-next')).toEqual([]);
 });

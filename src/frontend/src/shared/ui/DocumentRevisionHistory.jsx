@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { loadEditableDocumentRevisions } from '../../features/rebuild/libraryOverviewApi';
+import { loadEditableDocumentRevisions } from '../../features/library/libraryOverviewApi';
 import { libraryApi } from '../../features/library/libraryApi';
 import { productFetch, userStorageKey } from '../api/deviceTransport';
 import { useRequestScope } from '../lib/useRequestScope';

@@ -11,7 +11,7 @@ from .external_context import DELIVERIES, SHARED_ARCHIVE_VERSION, ExternalContex
 from .external_executor_plugins import effective_external_agent_settings
 from .external_recall import ExternalRecall
 from .material_origin_readers import qualified_record_read
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .privacy import external_egress_allowed, resolve_turn_material
 from .profile import confirmed_profile, validate_profile
 
@@ -122,7 +122,7 @@ class SharedMcpMaterials:
             entry['sources'] = [{**part, 'namespace': material['namespace']} for part in entry['sources']]
             (entries if owner is query else profile).append(entry)
             by_entry[_entry_key(entry, material['project_id'])] = proof
-        handoff = get('handoff', version='@4')(entries, profile=profile, count_tokens=text_tokens, budget=request['budget'])
+        handoff = get('handoff', version=PINNED_VERSIONS['handoff_materials']['version'])(entries, profile=profile, count_tokens=text_tokens, budget=request['budget'])
         mapping = {entry['id']: by_entry[_entry_key(entry, 'me' if entry['id'].startswith('P')
             else request['scope']['project_id'])] for entry in [*handoff['entries'], *handoff['profile']]}
         return handoff, mapping, [row[0] for row in captured], [row[1]['ref'] for row in captured]

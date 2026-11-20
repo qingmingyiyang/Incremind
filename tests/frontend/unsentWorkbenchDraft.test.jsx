@@ -119,6 +119,7 @@ it('clears accepted source project input after navigating to another project', a
   let accept;
   const view = render(<DraftInput onSend={() => new Promise(resolve => { accept = resolve; })}/>);
   fireEvent.change(input(), { target: { value: '甲发送文字' } });
+  fireEvent.change(screen.getByLabelText('文件'), { target: { files: [new File(['已接受附件'], 'accepted.txt')] } });
   fireEvent.click(screen.getByRole('button', { name: '发送' }));
   view.rerender(<DraftInput projectId="beta"/>);
   fireEvent.change(input(), { target: { value: '乙保留文字' } });
@@ -127,4 +128,48 @@ it('clears accepted source project input after navigating to another project', a
   expect(input()).toHaveValue('乙保留文字');
   view.rerender(<DraftInput/>);
   expect(input()).toHaveValue('');
+  expect(screen.queryByText('accepted.txt')).not.toBeInTheDocument();
+});
+
+it('keeps file-only drafts per project within one mounted owner without storing attachments', () => {
+  const view = render(<DraftInput/>);
+  fireEvent.change(screen.getByLabelText('文件'), { target: { files: [new File(['甲'], 'alpha-only.txt')] } });
+  expect(saved('alpha')).toBeNull();
+  view.rerender(<DraftInput projectId="beta"/>);
+  fireEvent.change(input(), { target: { value: '乙文字' } });
+  fireEvent.change(screen.getByLabelText('文件'), { target: { files: [new File(['乙'], 'beta-only.txt')] } });
+  expect(JSON.parse(saved('beta'))).not.toHaveProperty('files');
+  view.rerender(<DraftInput/>);
+  expect(input()).toHaveValue(''); expect(screen.getByText('alpha-only.txt')).toBeInTheDocument();
+  expect(screen.queryByText('beta-only.txt')).not.toBeInTheDocument();
+  view.rerender(<DraftInput projectId="beta"/>);
+  expect(input()).toHaveValue('乙文字'); expect(screen.getByText('beta-only.txt')).toBeInTheDocument();
+  view.unmount(); render(<DraftInput projectId="beta"/>);
+  expect(input()).toHaveValue('乙文字'); expect(screen.queryByText('beta-only.txt')).not.toBeInTheDocument();
+});
+
+it('retains newly edited attachments when an older project send reports acceptance', async () => {
+  let accept;
+  const view = render(<DraftInput onSend={() => new Promise(resolve => { accept = resolve; })}/>);
+  fireEvent.change(input(), { target: { value: '已提交文字' } });
+  fireEvent.change(screen.getByLabelText('文件'), { target: { files: [new File(['旧'], 'old.txt')] } });
+  fireEvent.click(screen.getByRole('button', { name: '发送' }));
+  view.rerender(<DraftInput projectId="beta"/>);
+  view.rerender(<DraftInput/>);
+  fireEvent.click(screen.getByRole('button', { name: '移除 old.txt' }));
+  fireEvent.change(screen.getByLabelText('文件'), { target: { files: [new File(['新'], 'new.txt')] } });
+  await act(async () => { accept(true); });
+  expect(screen.getByText('new.txt')).toBeInTheDocument();
+  expect(screen.queryByText('old.txt')).not.toBeInTheDocument();
+  expect(JSON.parse(saved('alpha'))).not.toHaveProperty('files');
+});
+
+it('drops in-memory attachments when the owner epoch changes while retaining persisted text', () => {
+  const view = render(<DraftInput/>);
+  fireEvent.change(input(), { target: { value: '保留文字' } });
+  fireEvent.change(screen.getByLabelText('文件'), { target: { files: [new File(['附件'], 'session-only.txt')] } });
+  view.rerender(<DraftInput userEpoch={1}/>);
+  expect(input()).toHaveValue('保留文字');
+  expect(screen.queryByText('session-only.txt')).not.toBeInTheDocument();
+  expect(JSON.parse(saved('alpha'))).not.toHaveProperty('files');
 });

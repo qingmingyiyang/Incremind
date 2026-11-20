@@ -9,13 +9,13 @@ from ..part_context_binding import COLLECTION, bind_context
 from ..transaction_records import TransactionRecords
 from .privacy import privacy_revision
 from .followup import validate_history
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .route_reuse import dependency_parent
 from ..route_reuse_binding import explicit_source_ref, validate_explicit_source
 from .route_source_statements import statement_source, remembered_source
 
 PREFIX = '本次输入的依赖上下文（没有资料编号，不要为这些内容生成编号引用）：\n'
-ATTACHMENT_PREFIX = get('attachment_context', version='@1')()
+ATTACHMENT_PREFIX = get('attachment_context', version=PINNED_VERSIONS['attachment_context']['version'])()
 
 
 def _json_value(value):

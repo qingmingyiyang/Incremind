@@ -6,7 +6,7 @@ import re
 
 from backend.shared.llm.message_metadata import _estimate_input_tokens
 
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .policies.context_preparation import ContextSpan
 
 
@@ -81,7 +81,7 @@ def _catalog(structure, selected):
 
 
 def pack_part(request, focus, *, structure, progress=None, raw_context=(), policy=None):
-    policy = policy or get('context_preparation', version='@1')
+    policy = policy or get('context_preparation', version=PINNED_VERSIONS['context_preparation']['version'])
     packed = policy.pack_focus(request, focus, summaries=structure,
         raw_context=raw_context, progress=progress)
     return PreparedPart(focus, list(packed['messages']), tuple(packed['summaries']),
@@ -96,7 +96,7 @@ def prepare_context(request, *, complete_stage, validate_current, read_original,
     complete_stage(stage, messages, parser)返回已验证解析值。相同adapter也可只读
     重放真实检查点，因此本入口不初始化内核、不另设模型网关或授予来源资格。
     """
-    policy = get('context_preparation', version='@1')
+    policy = get('context_preparation', version=PINNED_VERSIONS['context_preparation']['version'])
     validate_current()
     originals = [*request.fixed, *request.surrounding, request.focus]
     for span in originals:
@@ -261,7 +261,7 @@ def prepare_context(request, *, complete_stage, validate_current, read_original,
 
 def reduce_summaries(request, summaries, *, spans, complete_stage, validate_current, stage_prefix):
     """已核验派生判断的有界层级压缩；原判断仍由调用方完整留存。"""
-    policy = get('context_preparation', version='@1')
+    policy = get('context_preparation', version=PINNED_VERSIONS['context_preparation']['version'])
     original = [policy.parse_summary(json.dumps(value, ensure_ascii=False), spans=spans, coverage=value['coverage'])
         for value in summaries]
     current, level, singleton_pass = list(original), 0, False
@@ -304,7 +304,7 @@ def reduce_summaries(request, summaries, *, spans, complete_stage, validate_curr
 
 def audit_progress(request, before, after, *, spans, complete_stage, validate_current, stage_prefix):
     """逐项核对已作判断的状态和依据，coverage相同不能掩盖计划/未知升级。"""
-    policy = get('context_preparation', version='@1')
+    policy = get('context_preparation', version=PINNED_VERSIONS['context_preparation']['version'])
     sources = {span.key: span for span in spans}
     for index, summary in enumerate(before, 1):
         for number, item in enumerate(summary['items'], 1):

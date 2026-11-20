@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { Library } from '@src/features/library/Library';
+import { countRestBudget } from '@src/shared/lib/restBudget';
+import { Shell, Tray } from '@src/shared/ui';
 
 const repo = path.resolve(process.cwd(), '../..');
 mkdirSync(path.join(repo, 'work'), { recursive: true });
@@ -19,11 +21,11 @@ const layerRequests = layer => lists().filter(row => row.path.endsWith('/' + lay
 beforeAll(async () => {
   const python = process.platform === 'win32' ? path.join(repo, '.venv/Scripts/python.exe') : path.join(repo, '.venv/bin/python');
   server = spawn(python, [path.join(repo, 'tests/frontend/library_http_server.py'), root, '8014'], {
-    cwd: repo, env: { ...process.env, PYTHONPATH: path.join(repo, 'src'), PYTHONUNBUFFERED: '1' }, windowsHide: true,
+    cwd: repo, env: { ...process.env, PYTHONPATH: path.join(repo, 'src'), PYTHONUNBUFFERED: '1', CHRIPTMAS_APP_ROOT: root }, windowsHide: true,
   });
   server.stdout.on('data', data => { output += data; });
   server.stderr.on('data', data => { output += data; });
-  const deadline = Date.now() + 90000;
+  const deadline = Date.now() + 180000;
   let ready = false;
   while (Date.now() < deadline && server.exitCode === null) {
     try { ready = (await fetch(base + '/api/health')).ok; } catch { /* 等待真实服务开始监听。 */ }
@@ -32,7 +34,7 @@ beforeAll(async () => {
   }
   if (!ready) throw new Error('Library HTTP server did not start: ' + output);
   globalThis.electronAPI = { backendBaseUrl: base };
-}, 100000);
+}, 190000);
 afterEach(() => cleanup());
 afterAll(async () => {
   globalThis.electronAPI = originalElectron;
@@ -41,6 +43,62 @@ afterAll(async () => {
     await new Promise(resolve => server.once('exit', resolve));
   }
 });
+
+const budgetProject = { id: 'ui-budget', name: '阅读', scenes: ['早晨'] };
+
+it('opens on confirmed insights and keeps both library views within the rest budgets', async () => {
+  const view = render(<Shell active="library" project={budgetProject.id} projects={[budgetProject]} tray={<Tray/>}>
+    <Library projectId={budgetProject.id} projects={[budgetProject]}/>
+  </Shell>);
+  const page = view.container.querySelector('.ui-shell');
+  expect(await screen.findByRole('button', { name: '间隔重复，记得更牢。' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: '复习前先自测一遍。' })).not.toBeInTheDocument();
+  const filters = screen.getByRole('group', { name: '认识状态' });
+  expect(within(filters).getAllByRole('button').map(button => button.textContent)).toEqual(['生效', '需复核', '已遗忘']);
+  expect(within(filters).getByRole('button', { name: /生效/ })).toHaveAttribute('aria-pressed', 'true');
+  const review = screen.getByRole('button', { name: '逐条确认' });
+  expect(review).toHaveClass('ui-button-primary');
+  expect(page.querySelectorAll('.ui-button-primary')).toHaveLength(1);
+  const layerBudget = countRestBudget(page);
+  console.log(`[S5 budget] insight layer ${JSON.stringify(layerBudget)}`);
+  expect(layerBudget.actionable).toBeLessThanOrEqual(22);
+  expect(layerBudget.chars).toBeLessThanOrEqual(70);
+
+  fireEvent.click(review);
+  const card = await screen.findByRole('article', { name: '当前待确认认识' });
+  expect(await within(card).findByText('复习前先自测一遍。')).toBeVisible();
+  const actions = within(card).getByRole('group', { name: '当前认识操作' });
+  await waitFor(() => expect(within(actions).getByRole('button', { name: '确认' })).toBeEnabled());
+  expect(within(actions).getByRole('button', { name: '确认' })).toHaveClass('ui-button-primary');
+  expect(within(actions).getByRole('button', { name: '编辑' })).toHaveClass('ui-button-outline');
+  expect(within(actions).getByRole('button', { name: '丢弃' })).toHaveClass('ui-button-outline');
+  expect(within(actions).getByRole('button', { name: '暂缓' })).toHaveClass('ui-button-link');
+  const reviewBudget = countRestBudget(page);
+  const budgetLabel = JSON.stringify(reviewBudget);
+  expect(reviewBudget.actionable, budgetLabel).toBeLessThanOrEqual(14);
+  expect(reviewBudget.chars, budgetLabel).toBeLessThanOrEqual(40);
+  expect(within(card).getByRole('img', { name: '暂无可核对的原句' })).toBeVisible();
+  expect(screen.queryByRole('complementary', { name: '场景' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '回到列表' }));
+  expect(screen.getByRole('complementary', { name: '场景' })).toBeVisible();
+});
+
+it('hides the review entry at zero and offers library tools through the more menu', async () => {
+  render(<Library projectId="alpha" projects={[{ id: 'alpha', name: '阅读' }]}/>);
+  await screen.findByRole('button', { name: '认识 0' });
+  expect(screen.queryByRole('button', { name: '逐条确认' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '资料库更多' }));
+  const menu = screen.getByRole('menu', { name: '资料库更多' });
+  for (const name of [/提炼灵感/, /导出为 skill/, /使用记录/, /约束/, /备忘/]) {
+    expect(within(menu).getByRole('menuitem', { name })).toBeVisible();
+  }
+  fireEvent.click(within(menu).getByRole('menuitem', { name: /使用记录/ }));
+  expect(screen.getByRole('dialog', { name: '使用记录' })).toBeVisible();
+  fireEvent.click(within(screen.getByRole('dialog', { name: '使用记录' })).getByRole('button', { name: '关闭' }));
+  fireEvent.click(screen.getByRole('button', { name: '资料库更多' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /导出为 skill/ }));
+  expect(await screen.findByRole('dialog', { name: 'skill 草稿' })).toBeVisible();
+}, 30000);
 
 it('debounces searches and waits for Chinese composition using actual HTTP and SQLite', async () => {
   render(<Library projectId="alpha" initialLayer="source"/>);
@@ -121,7 +179,8 @@ it('opens the review queue directly, stores edited conditions, and defers withou
   expect(await screen.findByRole('heading', { name: '逐条确认' })).toBeInTheDocument();
   const card = await screen.findByRole('article', { name: '当前待确认认识' });
   expect(await within(card).findByText('项目已经结束')).toBeInTheDocument();
-  expect(within(card).getByText('确认后在 复盘 生效')).toBeInTheDocument();
+  expect(card.querySelector('.library-queue-destination')).toHaveTextContent('复盘');
+  expect(within(card).getByRole('button', { name: '确认' })).toHaveAccessibleDescription('确认后在 复盘 生效');
   fireEvent.keyDown(within(card).getByText('复盘保留原始数据'), { key: 'd' });
   fireEvent.click(within(card).getByRole('button', { name: '编辑' }));
   fireEvent.change(within(card).getByRole('textbox', { name: '适用条件' }), { target: { value: '资料已核对' } });

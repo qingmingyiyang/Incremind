@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 import re
 
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 @dataclass(frozen=True)
@@ -15,7 +15,7 @@ class MarkedGroundedAnswer:
 
 def mark_semantic_failure(reasons, index, code):
     """只接受策略点名的语义原因，未知错误继续终止。"""
-    if code not in get('compose', version='@37')(None, operation='unverified_publication')['codes']:
+    if code not in get('compose', version=PINNED_VERSIONS['compose_publication']['version'])(None, operation='unverified_publication')['codes']:
         raise ValueError(code)
     values = reasons.setdefault(index, [])
     if code not in values:
@@ -81,7 +81,7 @@ def render_marked_answer(output, catalog, first_partition, *, max_output_tokens,
         for item, reasons in zip(output.value.statements, output.reasons))
     lines, citations, count, spans = [], [], 0, []
     if not positive:
-        lines.append(get('compose', version='@37')(None, operation='unverified_publication')['unknown'])
+        lines.append(get('compose', version=PINNED_VERSIONS['compose_publication']['version'])(None, operation='unverified_publication')['unknown'])
         # 只公开当轮完整目录中的真实已读来源，不把无依据声明附作答案。
         citations = list(dict.fromkeys(unit['source_number'] for unit in catalog['units']))
         if citations:

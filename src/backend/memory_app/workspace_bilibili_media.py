@@ -42,6 +42,7 @@ def read_bilibili_media(
     validate_remote: Callable[[], None] | None = None,
     with_sections: bool = False,
     platform_sessions=None,
+    models=None,
 ) -> dict[str, object]:
     """Read a video link into a bounded, timestamped source for model review."""
     platform, resolved = resolve_media_url(url)
@@ -79,17 +80,16 @@ def read_bilibili_media(
         segments = subtitle.transcript["segments"]
         method = "official_subtitle"
     else:
-        from .workspace_audio import _cloud_asr_selected
+        from .workspace_audio import _media_asr_selection
 
-        selected_cloud = _cloud_asr_selected(runtime_root)
+        provider, method = _media_asr_selection(runtime_root)
+        model_options = {} if models is None else {'models': models}
         segments = _transcribe_audio(
             network, metadata, runtime_root, project_id,
             item_id or "platform-bili-" + uuid4().hex,
             run_id or "workspace-run-" + uuid4().hex,
-            "tokenhub-asr" if selected_cloud else "local-faster-whisper",
-            validate_remote,
+            provider, validate_remote, **model_options,
         )
-        method = "hy_asr" if selected_cloud else "local_asr"
 
     source_text = _source_text(metadata, segments, method=method, canonical_url=canonical_url)
     sections = None
@@ -159,7 +159,10 @@ def _transcribe_audio(
     network: SafeTextNetworkAdapter, metadata: Mapping[str, object], runtime_root: Path,
     project_id: str, item_id: str, run_id: str, expected_provider: str,
     validate_remote: Callable[[], None] | None = None,
+    *, models=None,
 ):
+    from .workspace_audio import _linked_media_asr_error
+
     endpoint = "https://api.bilibili.com/x/player/playurl?" + urlencode({
         "bvid": metadata["bvid"], "cid": str(metadata["cid"]),
         "fnval": "16", "fnver": "0", "fourk": "0",
@@ -191,10 +194,11 @@ def _transcribe_audio(
                 raise ValueError("bilibili_video_unavailable")
             from .workspace_audio import _transcribe_output
 
+            model_options = {} if models is None else {'models': models}
             output = _transcribe_output(
                 downloaded.path, runtime_root, project_id, item_id, run_id,
                 source_type="video", expected_provider=expected_provider,
-                validate_remote=validate_remote,
+                validate_remote=validate_remote, **model_options,
             )
             segments = output.get("segments")
             if not isinstance(segments, list):
@@ -202,8 +206,12 @@ def _transcribe_audio(
         except ValueError as error:
             if str(error) == "bilibili_video_unavailable":
                 raise
-            if str(error) == "remote_processing_target_changed":
+            if str(error) in {'remote_processing_target_changed', 'private_source_remote_blocked',
+                              'private_project_remote_blocked'}:
                 raise
+            reason = _linked_media_asr_error(error)
+            if reason is not None:
+                raise ValueError(reason) from None
             if str(error) == "asr_unavailable":
                 raise ValueError("bilibili_asr_unavailable") from error
             raise ValueError("bilibili_video_transcription_failed") from error
@@ -230,6 +238,7 @@ def _source_text(metadata: Mapping[str, object], segments, *, method: str, canon
         lines.append(f"简介（页面元数据，未验证为视频内容）：{metadata['description']}")
     method_label = {
         "official_subtitle": "官方字幕", "hy_asr": "Hy-ASR 语音转写", "local_asr": "本地语音转写",
+        "deepseek_asr": "DeepSeek 语音转写",
     }[method]
     lines.append("\n视频语音内容（" + method_label + "）：")
     speech_count = 0

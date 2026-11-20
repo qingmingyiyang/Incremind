@@ -14,7 +14,7 @@ from core.effect_log import EffectState
 from ..kernel.route_source_snapshot import native_source_connection
 from ..transaction_records import TransactionRecords
 from .outcome_freshness import _lineage
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 INPUTS = 'v2_steer_learning_inputs'
@@ -152,7 +152,7 @@ class SteerLearningSources:
         public = view.read('v2_turns', first['target_turn_id'])
         if public is None:
             raise RecognitionConflict('steer_learning_condition_source_unavailable')
-        return get('consolidate', version='@3')(None, operation='conditions', conditions=output.conditions,
+        return get('consolidate', version=PINNED_VERSIONS['steer_consolidation']['version'])(None, operation='conditions', conditions=output.conditions,
             situation=request['input'].get('situation'), question=public.payload['user_text'])
 
     def stage_auxiliary_input(self, tx, turn, events):
@@ -268,7 +268,7 @@ class SteerLearningSources:
     def _model_messages(self, request):
         from .automatic_constraint_input import KIND, automatic_bundle, constraint_markers, frozen_messages
         native = self.freshness._native()
-        messages = get('consolidate', version='@3')(None, operation='messages',
+        messages = get('consolidate', version=PINNED_VERSIONS['steer_consolidation']['version'])(None, operation='messages',
             text=request['input']['text'], constraints=self._constraints())
         if constraint_markers(request):
             return frozen_messages(automatic_bundle(request, native.restore_admission(request)), messages)

@@ -11,7 +11,7 @@ from backend.security.device_identity import DeviceIdentity
 from .devices import DEVICES, _credential, _digest
 from .native_mcp_credentials import FAMILIES, RESTRICTIONS
 from .native_mcp_scope import NativeMcpError, SCOPES, validate_scopes
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 OAUTH_CLIENTS = 'v2_native_mcp_oauth_clients'
@@ -33,7 +33,7 @@ def provisioning(actor):
 class NativeOAuth:
     def __init__(self, credentials):
         self.credentials, self.records = credentials, credentials.records
-        self.policy = get('native_mcp_auth', version='@1')()
+        self.policy = get('native_mcp_auth', version=PINNED_VERSIONS['native_mcp_auth']['version'])()
 
     def _client(self, tx, client_id):
         row = tx.read(OAUTH_CLIENTS, client_id)

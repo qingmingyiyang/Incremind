@@ -5,6 +5,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.graphics.Bitmap
 import android.webkit.ClientCertRequest
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -13,6 +14,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
 internal fun isWorkbenchOrigin(uri: Uri): Boolean = uri.scheme == "https" && uri.host == mobileOrigin.host &&
@@ -26,7 +31,12 @@ internal class WorkbenchWebView(
     onUnauthorized: () -> Unit,
     onFailure: (Boolean) -> Unit,
     onNavigation: () -> Unit,
+    onLocation: (String) -> Unit,
+    onRendererGone: () -> Unit,
     onReady: () -> Unit,
+    onMessage: (JSONObject) -> Unit,
+    requestAudio: (PermissionRequest) -> Unit,
+    cancelAudio: (PermissionRequest) -> Unit,
     chooseFile: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
 ) : WebView(context) {
     init {
@@ -35,7 +45,19 @@ internal class WorkbenchWebView(
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        settings.userAgentString = settings.userAgentString + " IncremindAndroid/1"
+        settings.userAgentString += " IncremindAndroid/1 IncremindShell/${BuildConfig.VERSION_CODE}"
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(this, "IncremindNative", setOf(mobileOrigin.toString())) {
+                _, message, sourceOrigin, isMainFrame, _ ->
+                if (isMainFrame && isWorkbenchOrigin(sourceOrigin) && currentDevice() != null
+                    && message.type == WebMessageCompat.TYPE_STRING) {
+                    val data = message.data ?: return@addWebMessageListener
+                    if (data.length <= MAX_ENCODED_DOWNLOAD_CHUNK + 1024) {
+                        runCatching { JSONObject(data) }.getOrNull()?.let(onMessage)
+                    }
+                }
+            }
+        }
         webViewClient = object : WebViewClient() {
             private var loadingUrl: String? = null
             private var mainFrameFailed = false
@@ -91,10 +113,30 @@ internal class WorkbenchWebView(
             }
 
             override fun onPageCommitVisible(view: WebView, url: String) {
-                if (!mainFrameFailed && matchesLoad(url) && isWorkbenchOrigin(Uri.parse(url))) onReady()
+                if (!mainFrameFailed && matchesLoad(url) && isWorkbenchOrigin(Uri.parse(url))) {
+                    onLocation(url)
+                    onReady()
+                }
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                if (isWorkbenchOrigin(Uri.parse(url))) onLocation(url)
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                onRendererGone()
+                return true
             }
         }
         webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                if (currentDevice() != null && isWorkbenchOrigin(request.origin)
+                    && request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))) requestAudio(request)
+                else request.deny()
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) = cancelAudio(request)
+
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean =
                 currentDevice() != null && isWorkbenchOrigin(Uri.parse(view.url.orEmpty())) && chooseFile(callback, params)
         }

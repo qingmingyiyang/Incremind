@@ -59,7 +59,8 @@ class RuntimeRestoreHost:
         self._socket_close = asyncio.Event()
         self._drained.set()
         from .server_runtime import UserApplicationPool
-        self.pool = UserApplicationPool(_SingleRuntimeRoot(self.root), factory=self._compose)
+        # 本机恢复使用内部租约编号，应用仍属于桌面运行身份。
+        self.pool = UserApplicationPool(_SingleRuntimeRoot(self.root), factory=self._compose, bind_server_identity=False)
         self.application = FastAPI(lifespan=self._lifetime)
         self.application.state.deployment = self._initial.state.deployment
         from backend.api.app import create_worker_auth_middleware
@@ -94,7 +95,7 @@ class RuntimeRestoreHost:
         if app is None:
             app = self.factory()
         if (app.state.recognition_runtime_root != self.root or app.state.container.root_dir != self.root
-                or app.state.deployment.mode != 'desktop'):
+                or app.state.deployment.mode != 'desktop' or getattr(app.state, 'server_user_id', None) is not None):
             raise RuntimeError('runtime_application_identity_invalid')
         if self.port is not None:
             app.state.server_device_auth.configure_port(self.port)

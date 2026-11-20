@@ -37,7 +37,7 @@ beforeEach(() => {
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-const mount = () => render(<Library projectId="alpha" projects={[{ id: 'alpha', name: '阅读项目', scenes: ['阅读'] }]}/>);
+const mount = (props = {}) => render(<Library projectId="alpha" projects={[{ id: 'alpha', name: '阅读项目', scenes: ['阅读'] }]} {...props}/>);
 const settle = async () => act(async () => {});
 
 it('selects only the opened insight when its multiple sources have no chosen note', async () => {
@@ -50,10 +50,10 @@ it('selects only the opened insight when its multiple sources have no chosen not
     }) };
     return originalFetch(url, options);
   }));
-  mount(); await settle();
+  mount({ initialFilter: 'pending' }); await settle();
   fireEvent.click(screen.getByRole('button', { name: pending.text })); await settle();
   expect(screen.getByRole('button', { name: pending.text })).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getByRole('button', { name: insight.text })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.queryByRole('button', { name: insight.text })).not.toBeInTheDocument();
   expect(screen.getByRole('region', { name: '整理稿选择' })).toBeInTheDocument();
 });
 
@@ -75,10 +75,11 @@ it('opens the note list for historical tray jobs without a document', async () =
 it('switches four layers with real counts and filters', async () => {
   mount(); await settle();
   expect(screen.getByRole('button', { name: '认识 2' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '待确认 1' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '待确认 1' }));
+  expect(screen.getByRole('button', { name: '逐条确认' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '逐条确认' })); await settle();
   expect(screen.queryByRole('button', { name: '以证据支持判断' })).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '保留具体数字' })).toBeInTheDocument();
+  expect(within(screen.getByRole('article', { name: '当前待确认认识' })).getByText('保留具体数字')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '回到列表' }));
   expect(screen.getByRole('button', { name: '摘要 —' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '摘要 —' })); await settle();
   expect(screen.getByRole('button', { name: /一次阅读/ })).toBeInTheDocument();
@@ -131,7 +132,7 @@ it('picks a faded candidate and returns it to pending without publishing', async
   fireEvent.click(screen.getByRole('button', { name: pending.text })); await settle();
   expect(screen.queryByRole('button', { name: '恢复' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '捡回' })); await settle();
-  expect(screen.getByRole('button', { name: '待确认 1' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '逐条确认' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '确认' })).toBeInTheDocument();
   const call = fetch.mock.calls.find(([url]) => String(url).endsWith(`/insights/${pending.id}/forget`));
   expect(JSON.parse(call[1].body)).toEqual({ project_id: 'alpha', forgotten: false });
@@ -157,23 +158,23 @@ it('renders organized Markdown as reading content and submits verification', asy
   expect(within(panel).getByText('已核对')).toBeInTheDocument();
 });
 it('confirms a pending insight and refreshes list counts', async () => {
-  mount(); await settle(); fireEvent.click(screen.getByRole('button', { name: '保留具体数字' })); await settle();
+  mount({ initialFilter: 'pending' }); await settle(); fireEvent.click(screen.getByRole('button', { name: '保留具体数字' })); await settle();
   fireEvent.click(screen.getByRole('button', { name: '确认' })); await settle();
-  expect(screen.getByRole('button', { name: '待确认 0' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '逐条确认' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '确认' })).not.toBeInTheDocument();
   const call = fetch.mock.calls.find(([url]) => String(url).endsWith('/confirm'));
   expect(JSON.parse(call[1].body)).toEqual({ project_id: 'alpha', expected_revision: 1 });
 });
-it('keeps only scope in the rail and opens the three-item library menu', async () => {
+it('keeps only scope in the rail and opens the library more menu', async () => {
   const navigate = vi.fn();
   render(<Library projectId="alpha" projects={[]} onNavigate={navigate}/>); await settle();
   const rail = screen.getByRole('complementary', { name: '场景' });
   expect(within(rail).queryByRole('button', { name: '约束' })).not.toBeInTheDocument();
   expect(within(rail).queryByText('固定问题')).not.toBeInTheDocument();
   expect(within(rail).queryByText('已归档')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '资料库更多' }));
+  fireEvent.click(screen.getByRole('button', { name: '资料库更多' })); await settle();
   const menu = screen.getByRole('menu', { name: '资料库更多' });
-  expect(within(menu).getAllByRole('menuitem').map(item => item.textContent.trim())).toEqual(['现在整理 7/10', '约束 1', '备忘']);
+  expect(within(menu).getAllByRole('menuitem').map(item => item.textContent.trim())).toEqual(['导入技能', '提炼灵感', '现在整理 7/10', '导出为 skill', '使用记录 —', '约束 1', '备忘']);
   fireEvent.click(within(menu).getByRole('menuitem', { name: '约束 1' }));
   expect(navigate).toHaveBeenCalledWith('settings', { project_id: 'alpha', section: 'project', expand_project: 'alpha' });
   fireEvent.click(screen.getByRole('button', { name: '资料库更多' }));
@@ -184,11 +185,12 @@ it('keeps only scope in the rail and opens the three-item library menu', async (
   expect(within(panel).queryByRole('button', { name: /新增|刷新|生成/ })).not.toBeInTheDocument();
 });
 it('opens published insight versions from more without exposing it to candidates', async () => {
-  mount(); await settle(); fireEvent.click(screen.getByRole('button', { name: '以证据支持判断' })); await settle();
+  const view = mount(); await settle(); fireEvent.click(screen.getByRole('button', { name: '以证据支持判断' })); await settle();
   fireEvent.click(screen.getByRole('button', { name: '更多', exact: true }));
   fireEvent.click(screen.getByRole('button', { name: '版本', exact: true })); await settle();
   expect(screen.getByText(/修改历史/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+  view.unmount();
+  mount({ initialFilter: 'pending' }); await settle();
   fireEvent.click(screen.getByRole('button', { name: '保留具体数字' })); await settle();
   expect(screen.queryByRole('button', { name: '更多', exact: true })).not.toBeInTheDocument();
 });

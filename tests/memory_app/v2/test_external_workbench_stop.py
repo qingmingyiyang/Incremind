@@ -25,7 +25,7 @@ from backend.memory_app.v2.external_task_do import ExternalTaskDo
 from backend.memory_app.v2.task_do import TASK_EXECUTIONS
 from backend.memory_app.v2.task_drafts import TaskDrafts
 from backend.memory_app.v2.signals import SignalService
-from backend.memory_app.v2.workbench import install_workbench_routes
+from backend.memory_app.v2 import install_workbench_routes
 from backend.shared.deployment import DeploymentLayout
 from core.ai_kernel import SQLiteAITurnStore, ScopedCapabilityRegistry
 from core.ai_kernel.turn_kinds import freeze_turn_request

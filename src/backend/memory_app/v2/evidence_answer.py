@@ -220,9 +220,9 @@ def validate_output(plan, contract, output) -> AskOutput:
     validate_calendar_statements_v7(grounded.statements, catalog, plan['chosen'],
                                     contract['question'], record_bindings=rebound)
     cap = min(_MAX_OUTPUT, grounded_output_limit(plan, _input_tokens(_messages(contract))))
-    from .policies import get
+    from .policies import PINNED_VERSIONS, get
     return render_grounded_answer(grounded, catalog, partition, max_output_tokens=cap,
-        chosen=plan['chosen'], **get('compose', version='@36')(None,
+        chosen=plan['chosen'], **get('compose', version=PINNED_VERSIONS['compose_evidence_answer']['version'])(None,
             operation='grounded_render', question=contract['question']))
 
 

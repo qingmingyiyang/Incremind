@@ -24,50 +24,74 @@ import javax.net.ssl.SSLHandshakeException
 private const val MAX_BYTES = 100L * 1024 * 1024
 private const val MAX_PENDING = 16
 
+internal class ShareInputFailure(val detail: String) : IOException(detail)
+
+internal fun shareInputMessage(failure: Throwable?): String = when ((failure as? ShareInputFailure)?.detail) {
+    "share_queue_full" -> "分享队列已满 · 稍后重试"
+    "share_too_large" -> "附件过大 · 缩小后重试"
+    "share_text_too_long" -> "文字过长 · 缩短后重试"
+    "share_unreadable" -> "附件读不出 · 重新选择"
+    else -> "分享未保存 · 重试"
+}
+
+internal fun verifiedShareOwner(context: Context, device: Device?): Device? {
+    val verified = context.getSharedPreferences("verified-owner", Context.MODE_PRIVATE)
+    return device?.takeIf {
+        it.certificate.notAfter.time > System.currentTimeMillis()
+            && verified.getString("device", null) == it.id && verified.getString("user", null) == it.user
+    }
+}
+
 internal class ShareQueue(private val context: Context) {
     private val root = File(context.noBackupFilesDir, "incoming-shares").apply { mkdirs() }
 
     fun stage(intent: Intent, device: Device?): String = synchronized(lock) {
         require(intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)
         clearIncompleteStaging()
-        require(list().count { it.getString("state") != "received" } < MAX_PENDING) {
-            "share_queue_full"
-        }
+        if (list().count { it.getString("state") != "received" } >= MAX_PENDING) throw ShareInputFailure("share_queue_full")
         val id = UUID.randomUUID().toString()
         val pending = File(root, "$id.incoming")
         require(pending.mkdir())
         try {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-            require(text.length <= 60_000)
+            if (text.length > 60_000) throw ShareInputFailure("share_text_too_long")
             val streams = receivedFiles(intent)
-            require(streams.size <= 16 && (text.isNotBlank() || streams.isNotEmpty()))
+            if (streams.size > 16) throw ShareInputFailure("share_too_large")
+            require(text.isNotBlank() || streams.isNotEmpty())
             var total = 0L
             val files = JSONArray()
             streams.forEachIndexed { index, uri ->
-                require(uri.scheme == "content")
-                val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null }.orEmpty()
+                if (uri.scheme != "content") throw ShareInputFailure("share_unreadable")
+                val name = readAttachment {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                }.orEmpty()
                     .replace(Regex("[\\p{Cntrl}\\\"/\\\\]"), "_").trim().take(180).ifEmpty { "附件-$index" }
-                val type = context.contentResolver.getType(uri).orEmpty()
+                val type = readAttachment { context.contentResolver.getType(uri) }.orEmpty()
                     .takeIf { it.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")) } ?: "application/octet-stream"
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                val stream = try { context.contentResolver.openInputStream(uri) }
+                catch (_: java.io.FileNotFoundException) { throw ShareInputFailure("share_unreadable") }
+                catch (_: SecurityException) { throw ShareInputFailure("share_unreadable") }
+                stream?.use { input ->
                     File(pending, "$index.part").outputStream().use { output ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
-                            val count = input.read(buffer)
+                            val count = try { input.read(buffer) }
+                            catch (_: IOException) { throw ShareInputFailure("share_unreadable") }
                             if (count < 0) break
                             total += count
-                            require(total <= MAX_BYTES) { "share_too_large" }
+                            if (total > MAX_BYTES) throw ShareInputFailure("share_too_large")
                             output.write(buffer, 0, count)
                         }
                         output.fd.sync()
                     }
-                } ?: throw IOException("share_unreadable")
+                } ?: throw ShareInputFailure("share_unreadable")
                 files.put(JSONObject().put("name", name).put("type", type))
             }
-            write(pending, JSONObject().put("id", id).put("user", device?.user.orEmpty())
+            val row = JSONObject().put("id", id).put("user", device?.user.orEmpty())
                 .put("device", device?.id.orEmpty()).put("text", text).put("files", files)
-                .put("state", if (device == null) "unassigned" else "pending"))
+                .put("state", if (device == null) "unassigned" else "pending")
+            write(pending, ShareMetadata.staged(text, files, System.currentTimeMillis()).writeTo(row))
             check(pending.renameTo(directory(id)))
             if (device != null) schedule(id)
             id
@@ -75,6 +99,9 @@ internal class ShareQueue(private val context: Context) {
             if (pending.isDirectory) pending.deleteRecursively()
         }
     }
+
+    private inline fun <T> readAttachment(read: () -> T): T = try { read() }
+    catch (_: RuntimeException) { throw ShareInputFailure("share_unreadable") }
 
     fun bindUnassigned(device: Device, ids: List<String>): List<String> = synchronized(lock) {
         val directories = ids.distinct().map(::directory)
@@ -132,12 +159,14 @@ internal class ShareQueue(private val context: Context) {
 
     fun mark(id: String, row: JSONObject, state: String, receipts: JSONArray? = null) {
         if (receipts == null) {
+            val changed = row.optString("state") != state
             write(directory(id), row.put("state", state))
+            if (changed) ShareNotifications.report(context, id, state)
             return
         }
         val clean = JSONObject().put("id", id).put("user", row.getString("user"))
             .put("device", row.getString("device")).put("state", state).put("receipts", receipts)
-        write(directory(id), clean)
+        write(directory(id), ShareMetadata.read(row).copy(title = null, attachmentCount = receipts.length()).writeTo(clean))
         clearAttachments(directory(id))
         list().filter { it.getString("state") == "received" }.drop(24)
             .forEach { directory(it.getString("id")).deleteRecursively() }

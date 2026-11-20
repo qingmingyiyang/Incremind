@@ -1,8 +1,8 @@
 import { productFetch as fetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 import { recognitionApi } from '../../shared/api/recognitionApi';
-import { loadCloudAsrProviderSettings, saveCloudAsrProviderSettings, grantCloudAsrEgressConsent, revokeCloudAsrEgressConsent } from '../rebuild/rebuildSettingsApi';
+import { loadCloudAsrProviderSettings, saveCloudAsrProviderSettings, grantCloudAsrEgressConsent, revokeCloudAsrEgressConsent, listLocalAsrModels, downloadLocalAsrModel } from './rebuildSettingsApi';
 import { subscriptionRequest } from '../../shared/ui/subscriptionApi';
 export async function settingsRequest(path, body, method = 'GET', signal) {
   const response = await fetch(libraryBackendUrl(`/api/v2/${path}`), { method, cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}) });
@@ -12,6 +12,9 @@ export async function settingsRequest(path, body, method = 'GET', signal) {
 }
 const receiptQuery = values => new URLSearchParams(Object.entries(values).filter(([, value]) => value !== null && value !== undefined && value !== '')).toString();
 export const settingsApi = {
+  skillUsage: signal => settingsRequest('skill-sync/preferences', undefined, 'GET', signal),
+  saveSkillUsage: (usage_enabled, expected_revision) => settingsRequest('skill-sync/preferences',
+    { usage_enabled, expected_revision }, 'PUT'),
   loadAsrLexicon: signal => settingsRequest('asr/lexicon', undefined, 'GET', signal),
   importAsrLexicon: (body, signal) => settingsRequest('asr/lexicon/import', body, 'POST', signal),
   changeAsrLexicon: (body, signal) => settingsRequest('asr/lexicon/changes', body, 'POST', signal),
@@ -59,6 +62,12 @@ export const settingsApi = {
   saveFastModel: ({ model, expectedRevision, expectedGenerationRevision, expectedModeRevision }) => settingsRequest('settings/fast-model',
     { model, expected_revision: expectedRevision, expected_generation_revision: expectedGenerationRevision, expected_mode_revision: expectedModeRevision }, 'PATCH'),
   fastModels: signal => subscriptionRequest('/models', undefined, 'GET', signal),
+  saveSubscriptionModel: async (model, revision) => {
+    const status = await subscriptionRequest();
+    if (status.generation_revision !== revision) throw Object.assign(new Error('设置已变化 · 刷新'), { status: 409 });
+    return subscriptionRequest('/selection', { model, expected_revision: status.selection.revision,
+      allow_remote: status.allow_remote === true, expected_generation_revision: revision }, 'PATCH');
+  },
   loadConstraints: recognitionApi.loadConstraints, saveConstraint: recognitionApi.saveConstraint,
   saveAsrKey: apiKey => {
     if (typeof globalThis.electronAPI?.captureCredential !== 'function') throw new Error('desktop_capture_required');
@@ -73,7 +82,35 @@ export const settingsApi = {
   cancelPurposeTest: (identity, signal) => settingsRequest(`settings/purpose-tests/${encodeURIComponent(identity)}/cancel`, {}, 'POST', signal),
   cleanupPurposeTest: (identity, signal) => settingsRequest(`settings/purpose-tests/${encodeURIComponent(identity)}/cleanup`, {}, 'POST', signal),
   disableAsr: revokeCloudAsrEgressConsent,
-  enableAsr: async () => { await saveCloudAsrProviderSettings({ enabled: true }); const settings = await loadCloudAsrProviderSettings(); return grantCloudAsrEgressConsent(settings.egress_manifest.manifest_id); },
+  saveAsrProvider: providerId => saveCloudAsrProviderSettings({ enabled: Boolean(providerId), provider_id: providerId || undefined }),
+  listLocalAsrModels,
+  downloadLocalAsrModel,
+  enableAsr: async (selection, { current = () => true } = {}) => {
+    const checkCurrent = () => {
+      if (!current()) throw Object.assign(new Error('资料或账号已变化 · 重新读取'), { code: 'media_recovery_changed', status: 409 });
+    };
+    checkCurrent();
+    if (selection) {
+      const settings = await loadCloudAsrProviderSettings();
+      checkCurrent();
+      if (settings.provider_id !== selection.provider_id
+          || selection.settings_revision !== undefined && settings.settings_revision !== selection.settings_revision
+          || selection.secret_generation !== undefined && settings.secret_generation !== selection.secret_generation
+          || Boolean(settings.server_managed) !== Boolean(selection.server_managed)) {
+        throw Object.assign(new Error('转写方式已变化 · 重新读取'), { status: 409 });
+      }
+    }
+    if (selection?.enabled !== true) {
+      await saveCloudAsrProviderSettings({ enabled: true });
+      checkCurrent();
+    }
+    const settings = await loadCloudAsrProviderSettings();
+    checkCurrent();
+    if (selection?.provider_id && (settings.provider_id !== selection.provider_id || settings.enabled !== true)) {
+      throw Object.assign(new Error('转写方式已变化 · 重新读取'), { status: 409 });
+    }
+    return grantCloudAsrEgressConsent(settings.egress_manifest.manifest_id);
+  },
   toggleSubscription: async (enabled, revision) => {
     const status = await subscriptionRequest();
     return subscriptionRequest('/selection', { model: status.selection.model || null, expected_revision: status.selection.revision, allow_remote: enabled, expected_generation_revision: revision }, 'PATCH');

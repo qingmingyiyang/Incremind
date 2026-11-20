@@ -23,6 +23,7 @@ from .vault_backup_restore import (
 _SAFE_OPERATION_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
 _SCHEMA_VERSION = "1.0.0"
 _JOURNAL_IO_LOCK = RLock()
+_RETENTION_LEASE_OWNER = "@automatic-backup-retention"
 
 
 class VaultOperationalRecoveryError(ValueError):
@@ -372,17 +373,26 @@ def _reconcile_rollback(operation: VaultRecoveryOperation, operations: Path) -> 
 
 class _OperationLease:
     def __init__(self, operation: VaultRecoveryOperation, operations: Path, *, lock_root: Path | None = None) -> None:
-        self._operation = operation
-        self._path = (lock_root or Path(operation.active_root).parent) / ".chriptmas-vault-recovery.lock"
-        self._operations = operations
+        self._initialize(operation.operation_id, lock_root or Path(operation.active_root).parent)
+
+    def _initialize(self, operation_id: str, root: Path) -> None:
+        self._operation_id = operation_id
+        self._path = root / ".chriptmas-vault-recovery.lock"
+
+    @classmethod
+    def for_retention(cls, root: Path):
+        """与恢复共享租约，防止清理过程中接受新的恢复来源。"""
+        lease = cls.__new__(cls)
+        lease._initialize(_RETENTION_LEASE_OWNER, root)
+        return lease
 
     def __enter__(self) -> None:
-        payload = json.dumps({"operation_id": self._operation.operation_id, "pid": os.getpid()})
+        payload = json.dumps({"operation_id": self._operation_id, "pid": os.getpid()})
         for _attempt in range(2):
             try:
                 descriptor = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
-                if not _remove_stale_lease(self._path, self._operation.operation_id):
+                if not _remove_stale_lease(self._path, self._operation_id):
                     raise VaultOperationalRecoveryConflict("another Vault recovery operation holds the lease")
                 continue
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
@@ -396,6 +406,10 @@ class _OperationLease:
         self._path.unlink(missing_ok=True)
 
 
+def is_retention_lease_owner(operation_id: str) -> bool:
+    return operation_id == _RETENTION_LEASE_OWNER
+
+
 def _remove_stale_lease(path: Path, operation_id: str) -> bool:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -403,7 +417,7 @@ def _remove_stale_lease(path: Path, operation_id: str) -> bool:
         owner_operation = payload.get("operation_id")
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         return False
-    if owner_operation != operation_id or _pid_alive(owner):
+    if owner_operation not in (operation_id, _RETENTION_LEASE_OWNER) or _pid_alive(owner):
         return False
     path.unlink(missing_ok=True)
     return True

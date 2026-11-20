@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DesktopPet, PET_MOOD, SPRITE_SRC } from "@src/features/rebuild/DesktopPet";
-import { validateCompanionPack } from "@src/features/rebuild/companionPack";
+import { DesktopPet, PET_MOOD, SPRITE_SRC } from "@src/features/companion/DesktopPet";
+import { validateCompanionPack } from "@src/features/companion/companionPack";
 
 describe("DesktopPet", () => {
   let alpha = 255;

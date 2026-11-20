@@ -20,7 +20,7 @@ from ..transaction_records import TransactionRecords
 from ..workspace_contracts import _project
 from .insight_generation import _MaterialBudgetError, _material_capacity, _prepare_material_input
 from .memory_turn import MemoryTurn
-from .policies import get, override
+from .policies import PINNED_VERSIONS, get, override
 from .policies.extract_inspiration import InspirationInput, MAX_DOCUMENTS, MAX_INSIGHTS, render_document
 from .projects import scene_of
 from .source_sections import _exact
@@ -33,7 +33,7 @@ REJECTIONS = 'v2_inspiration_budget_rejections'
 PLAN = 'manual-inspiration-plan-v1'
 APPLIED = 'manual-inspirations-applied-v1'
 PROPOSAL = 'manual-inspirations'
-POLICY = '@7'
+POLICY = PINNED_VERSIONS['inspiration_extraction']['version']
 
 
 class InspirationExtractionError(ValueError):

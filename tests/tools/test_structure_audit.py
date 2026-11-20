@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
 import pytest
 
 from tools import structure_audit as audit
@@ -98,6 +104,99 @@ def test_reverse_imports_ignore_text_and_unrelated_packages(source_root):
     )
 
     assert audit.scan_reverse_imports() == []
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_measure_counts_legacy_frontend_calls_except_companion_and_tests(source_root):
+    _write(
+        source_root / "frontend/src/features/library/api.js",
+        "fetch('/api/rebuild/library/x'); fetch(`/api/recognition/settings`); fetch('/api/v2/library')\n",
+    )
+    _write(source_root / "frontend/src/features/companion/api.js", "fetch('/api/rebuild/companion/chat')\n")
+    _write(source_root / "frontend/src/features/library/api.test.js", "fetch('/api/rebuild/library/x')\n")
+    _write(source_root / "frontend/src/shared/workspace.js", "const base = '/api/workspace/v1/items'\n")
+    _write(source_root / "frontend/src/shared/other.js", "const name = '/api/rebuilder'\n")
+
+    metrics = audit.measure_structure()
+
+    assert metrics["frontend_legacy_refs"] == 3
+    assert metrics["frontend_legacy_files"] == 2
+
+
+def test_measure_counts_literal_policy_pins_outside_policies_only(source_root):
+    _write(
+        source_root / "backend/memory_app/v2/reader.py",
+        "get('retrieve', version='@3')\nget('scope', version=selected)\nget(\"rank\", version=\"2\")\n",
+    )
+    _write(source_root / "backend/memory_app/v2/policies/inner.py", "get('retrieve', version='@1')\n")
+
+    metrics = audit.measure_structure()
+
+    assert metrics["literal_policy_pins"] == 2
+    assert metrics["v2_top_level_modules"] == 1
+
+
+def test_measure_counts_routes_oversized_sources_rebuild_files_and_documents(source_root, tmp_path):
+    _write(source_root / "backend/api/routes/old.py", "@router.get('/a')\ndef a(): pass\n@router.post('/b')\ndef b(): pass\n")
+    _write(source_root / "backend/memory_app/v2/new.py", "@router.get('/c')\ndef c(): pass\n")
+    _write(source_root / "backend/big.py", "x\n" * 1500)
+    _write(source_root / "backend/edge.py", "x\n" * 1499)
+    _write(source_root / "frontend/src/features/rebuild/a.js", "export {}\n")
+    _write(source_root / "frontend/src/features/rebuild/b.jsx", "export {}\n")
+    _write(tmp_path / "AGENTS.md", "0123456789")
+
+    metrics = audit.measure_structure()
+
+    assert metrics["legacy_routes"] == 2
+    assert metrics["files_over_1500_lines"] == 1
+    assert metrics["rebuild_feature_files"] == 2
+    assert metrics["doc_bytes:AGENTS.md"] == 10
+    assert metrics["doc_bytes:notes/task.md"] == 0
+
+
+def test_lowered_limits_only_lower_ratchets_and_keep_document_caps():
+    limits = {"legacy_routes": 10, "doc_bytes:AGENTS.md": 500, "rebuild_feature_files": 3}
+    measured = {"legacy_routes": 7, "doc_bytes:AGENTS.md": 200, "rebuild_feature_files": 5, "literal_policy_pins": 4}
+
+    assert audit.lowered_limits(measured, limits) == {
+        "doc_bytes:AGENTS.md": 500,
+        "legacy_routes": 7,
+        "literal_policy_pins": 4,
+        "rebuild_feature_files": 3,
+    }
+    assert audit.compare_budget(measured, limits) == {
+        "missing": ["literal_policy_pins"],
+        "stale": [],
+        "exceeded": {"rebuild_feature_files": {"measured": 5, "limit": 3}},
+    }
+
+
+def test_lower_budget_cli_writes_stable_lf_in_an_isolated_repository(tmp_path):
+    repository = Path(audit.__file__).resolve().parents[1]
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tmp_path / 'src').mkdir()
+    for name in ('__init__.py', 'structure_audit.py', 'python_imports.py'):
+        shutil.copy2(repository / 'tools' / name, tools / name)
+    original = json.loads((repository / 'tools/structure_budget.json').read_text(encoding='utf-8'))
+    original['limits'] = {name: 1_000_000 if name.startswith('doc_bytes:') else 100
+        for name in original['limits']}
+    budget = tools / 'structure_budget.json'
+    budget.write_text(json.dumps(original, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+
+    command = [sys.executable, str(tools / 'structure_audit.py'), '--lower-budget']
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, encoding='utf-8', check=True)
+    assert all(value == 0 for value in json.loads(result.stdout)['measured'].values())
+    written = budget.read_bytes()
+    assert b'\r\n' not in written
+    assert json.loads(written)['limits'] == {name: 1_000_000 if name.startswith('doc_bytes:') else 0
+        for name in original['limits']}
+    subprocess.run(command, cwd=tmp_path, capture_output=True, check=True)
+    assert budget.read_bytes() == written
 
 
 def test_reverse_imports_report_actual_lines_and_package_relative_imports(source_root):

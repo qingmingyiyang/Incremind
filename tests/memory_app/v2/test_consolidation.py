@@ -404,7 +404,9 @@ def test_expired_run_can_resume_and_taken_over_owner_cannot_write(env):
         )
         tx.commit()
     assert job.run()["new_suggestions"] == 1
-    assert env.records.read("v2_consolidation_runs", day).payload["status"] == "completed"
+    from backend.memory_app.v2.consolidation import project_run_key
+    assert env.records.read("v2_consolidation_runs", day).payload["status"] == "failed"
+    assert env.records.read("v2_consolidation_runs", project_run_key(day, "alpha")).payload["status"] == "completed"
     # A different day's old worker must stop after another owner takes its lease.
     model = PatternModel()
     job = Consolidation(

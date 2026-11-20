@@ -76,7 +76,7 @@ class TaskModelMapResolver:
 
     task_model_map 形如：
         {
-            "memory": {"profile_id": "mp-memory-main", "provider_id": "deepseek", "model_name": "deepseek-chat"},
+            "memory": {"profile_id": "mp-memory-main", "provider_id": "deepseek", "model_name": "deepseek-flash"},
             "asr": {"profile_id": "mp-asr-local", "provider_id": "local-command-asr", "model_name": "whisper-large-v3"},
             ...
         }

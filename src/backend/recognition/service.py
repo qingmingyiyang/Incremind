@@ -22,6 +22,7 @@ from core.storage_provider import (
     SQLiteStructuredRecordUnitOfWork,
     SQLiteUnitOfWorkConflict,
 )
+from .contracts import RecognitionError, RecognitionConflict, WorkScope, _segment
 from .provenance import ExperienceProvenance, ExperienceProvenanceError
 from .document_filings import read_filed_edit_dependencies, DocumentFilingError
 from .artifact_dependencies import ArtifactDependencyError, read_artifact_dependencies
@@ -43,7 +44,6 @@ MAX_CONTENT_CHARS = 100_000
 MAX_SOURCE_EVIDENCE_ITEMS = 256
 MAX_SOURCE_EVIDENCE_BYTES = 64 * 1024
 CANDIDATE_GENERATION_STEP_VERSION = "candidate-from-experiences-v1"
-_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")
 _MARKDOWN_META = re.compile(r"\A<!-- recognition:(\{.*\}) -->\n\n# Recognition\n\n", re.DOTALL)
 _MARKDOWN_SECTIONS = re.compile(
     r"\A## Project\n(?P<project>[^\n]+)\n\n"
@@ -54,29 +54,6 @@ _MARKDOWN_SECTIONS = re.compile(
     r"## Content\n\n",
 )
 _MARKDOWN_SOURCE = re.compile(r"- `(experience|recognition):([^`]+)` \(revision: ([0-9]+)\)\n")
-
-
-class RecognitionError(ValueError):
-    """The request violates the recognition lifecycle contract."""
-
-
-class RecognitionConflict(RecognitionError):
-    """The requested write is based on stale state or invalid provenance."""
-
-
-@dataclass(frozen=True, slots=True)
-class WorkScope:
-    user_id: str
-    project_id: str | None = None
-
-    def __post_init__(self) -> None:
-        _segment("user_id", self.user_id)
-        if self.project_id is not None:
-            _segment("project_id", self.project_id)
-
-    @property
-    def key(self) -> str:
-        return f"{self.user_id}~{self.project_id or 'personal'}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1551,11 +1528,6 @@ def _now() -> str:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex}"
-
-
-def _segment(label: str, value: object) -> None:
-    if not isinstance(value, str) or not _SAFE.fullmatch(value):
-        raise RecognitionError(f"{label} is invalid")
 
 
 def _id(value: object, label: str) -> str:

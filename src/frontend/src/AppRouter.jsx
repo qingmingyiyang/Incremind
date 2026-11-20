@@ -4,10 +4,11 @@ import { useRequestScope } from './shared/lib/useRequestScope';
 import { useWorkbenchDraft } from './shared/lib/workbenchDraft';
 import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import { Shell, Tray } from "./shared/ui";
-import { PorcelainLazyRoute } from "./features/rebuild/PorcelainRouteFallback";
-import { libraryBackendUrl } from "./features/rebuild/libraryOverviewTransport";
+import { PorcelainLazyRoute } from "./shared/ui/PorcelainRouteFallback";
+import { libraryBackendUrl } from "./shared/api/libraryOverviewTransport";
 import { workspaceApi } from "./shared/api/workspaceApi";
 import { workbenchApi } from "./features/workbench/workbenchApi";
+import { websiteReceiptReturn } from './features/workbench/websiteFailure';
 import { subscribeMainNavigation } from "./mainNavigation";
 import "./AppRouter.css";
 import { useReminderNotices } from './features/companion/useReminderNotices';
@@ -21,7 +22,7 @@ const SettingsPage = lazy(() => import('./features/settings/SettingsPage'));
 const CompanionPage = lazy(() => import('./features/companion/CompanionPage').then(module => ({ default: module.CompanionPage })));
 const PROJECT_KEY = "chriptmas-v2-project-id";
 const HISTORY_KEY = 'chriptmas-v2-history';
-const libraryFilters = { pending_memory: 'pending', pending: 'pending', active: 'active', stale: 'stale', forgotten: 'forgotten' };
+const libraryFilters = { weekly: 'weekly', pending_memory: 'pending', pending: 'pending', active: 'active', stale: 'stale', forgotten: 'forgotten' };
 function historyPoint() {
   const entry = window.navigation?.currentEntry;
   if (entry && Number.isSafeInteger(entry.index) && entry.index >= 0)
@@ -54,11 +55,12 @@ function rememberProject(id, kind = 'personal') {
     if (kind === 'personal') globalThis.localStorage?.setItem(PROJECT_KEY, id);
   } catch { /* 存储不可用时，当前路由继续保留完整来源身份。 */ }
 }
-function readRoute() {
+export function readRoute() {
   const params = new URLSearchParams(window.location.hash.slice(1));
   const oldView = params.get('view') || 'workbench';
   let view = aliases[oldView] || oldView;
   if (oldView === 'recognition' && (params.has('task_id') || params.has('task_ref'))) view = 'workbench';
+  if (oldView === 'rebuild-model-selection' && !params.has('section')) params.set('section', 'model');
   if (!['workbench', 'library', 'settings', 'companion'].includes(view)) view = 'workbench';
   const saved = savedScope(), projectId = params.get('project_id') || saved.id;
   const requestedKind = params.get('scope_kind') || (params.has('project_id') ? 'personal' : saved.kind);
@@ -69,6 +71,9 @@ function readRoute() {
   const hash = `#${params.toString()}`;
   if (window.location.hash !== hash) window.history.replaceState(window.history.state, '', hash);
   return { hash, view, projectId, scopeKind };
+}
+export function jobPollDelay(failures, processing) {
+  return failures ? Math.min(1000 * 2 ** (failures - 1), 30000) : processing ? 1500 : 15000;
 }
 async function getV2(path, signal) {
   const response = await fetch(libraryBackendUrl(`/api/v2/${path}`), { signal, cache: "no-store", headers: { Accept: "application/json" } });
@@ -188,6 +193,9 @@ export function AppRouter() {
       }, { onCancel: () => { if (historyTraversal.current === attempt) historyTraversal.current = null; } });
     };
     const update = () => {
+      const entry = new URLSearchParams(window.location.hash.slice(1));
+      // 捕获页由 WebEntry 接管，主页面历史恢复不能撤销这次入口切换。
+      if (entry.get('view') !== 'rebuild-pet' && (entry.has('capture') || entry.has('capture-error'))) return;
       const next = readRoute(), previous = routeAtNavigation.current, current = historyPoint();
       const attempt = historyTraversal.current;
       if (attempt && current?.session === attempt.origin.session) {
@@ -256,7 +264,7 @@ export function AppRouter() {
         failures = Math.min(failures + 1, 6);
         setError("进度暂不可用 · 重试");
       }
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, failures ? Math.min(1000 * 2 ** (failures - 1), 30000) : processing ? 1500 : 15000);
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, jobPollDelay(failures, processing));
     }
     poll();
     return () => { controller.abort(); window.clearTimeout(timer); };
@@ -296,7 +304,8 @@ export function AppRouter() {
     const hash = `#${params.toString()}`;
     if (window.location.hash !== hash) {
       const current = historyPoint() || historyAtRoute.current;
-      window.history.pushState({ ...window.history.state, [HISTORY_KEY]: { session: current.session, index: current.index + 1 } }, '', hash);
+      window.history.pushState({ ...window.history.state, websiteReceiptSpace: websiteReceiptReturn(params, params.get('project_id')) ? userStorageKey('website-receipt') : null,
+        [HISTORY_KEY]: { session: current.session, index: current.index + 1 } }, '', hash);
     }
     historyAtRoute.current = historyPoint(); setHistoryError('');
     const next = readRoute(); routeAtNavigation.current = next; setRoute(next);
@@ -320,7 +329,7 @@ export function AppRouter() {
       params.set("project_id", id);
       if (kind === 'shared') { params.set('scope_kind', 'shared'); params.set('view', 'workbench'); }
       else params.delete('scope_kind');
-      for (const key of ["item_id", "task_ref", "task_id", "turn_id", "thread_id", "document_id", "source_id", "insight_id", "recognition_id", "candidate_id", "inspiration_job_id", "compose_text", "compose_scene"]) params.delete(key);
+      for (const key of ["item_id", "task_ref", "task_id", "turn_id", "thread_id", "document_id", "source_id", "insight_id", "recognition_id", "candidate_id", "inspiration_job_id", "compose_text", "compose_scene", "return_turn_id", "return_thread_id", "platform"]) params.delete(key);
       rememberProject(id, kind);
       commitNavigation(params);
     });
@@ -403,6 +412,8 @@ export function AppRouter() {
   const selectedShared = route.scopeKind === 'shared' ? shared.items.find(row => row.id === route.projectId) : undefined;
   const desktopTitlebar = globalThis.electronAPI?.shell === "electron" && globalThis.electronAPI?.entry === "workspace";
   const params = new URLSearchParams(route.hash.slice(1));
+  const receiptReturn = window.history.state?.websiteReceiptSpace === userStorageKey('website-receipt')
+    ? websiteReceiptReturn(params, route.projectId) : null;
   const libraryLayer = params.get('layer'), libraryFilter = params.get('filter');
   const initialLibraryFilter = libraryLayer === 'note' && libraryFilter === 'archived' ? 'archived'
     : Object.hasOwn(libraryFilters, libraryFilter) ? libraryFilters[libraryFilter] : undefined;
@@ -421,7 +432,7 @@ export function AppRouter() {
         }}/> : route.scopeKind !== 'personal' && !(route.scopeKind === 'shared' && ['workbench', 'library'].includes(view)) ? <p role="status">该范围的此入口尚未接通 · <button type="button" onClick={() => navigate('workbench')}>查看本人对话</button></p>
           : view === "workbench" ? <PorcelainLazyRoute><WorkbenchPage key={draftKey} draft={draft} onDraft={saveDraft} projectScopeKind={route.scopeKind} projectScope={selectedShared} scopeLoading={shared.loading} scopeError={shared.error} onScopesRetry={shared.reload} serverConversationShares={shared.server === true} handoff={handoff?.projectId === route.projectId ? handoff : null} onHandoff={finishHandoff} inputProposal={inputProposal} onInputProposalHandled={finishInputProposal} projectId={route.projectId} projects={projects} threadId={params.get("thread_id") || undefined} turnId={params.get("turn_id") || undefined} onNavigate={navigate} onProjectCreated={projectCreated} onProjectsStale={reloadProjects}/></PorcelainLazyRoute>
           : view === 'library' ? <PorcelainLazyRoute><LibraryPage key={`${route.hash}\0${originalOpenSequence}\0${userEpoch}`} projectScopeKind={route.scopeKind} projectScope={selectedShared} scopeLoading={shared.loading} scopeError={shared.error} onScopesRetry={shared.reload} serverConversationShares={shared.server === true} projectId={route.projectId} projects={projects} initialLayer={libraryLayer || undefined} initialFilter={initialLibraryFilter} initialReview={params.get('review') === '1'} documentId={params.get('document_id') || undefined} sourceId={params.get('source_id') || undefined} insightId={params.get('insight_id') || undefined} inspirationJobId={params.get('inspiration_job_id') || undefined} onNavigationBlocked={reportLibraryNavigation} onNavigate={navigate} onProjectCreated={projectCreated}/></PorcelainLazyRoute>
-          : view === 'settings' ? <PorcelainLazyRoute><SettingsPage key={`${route.hash}\0${userEpoch}`} projectId={route.projectId} initialSection={params.get('section') || 'model'} initialPurpose={params.get('purpose') || undefined} expandProject={params.get('expand_project') || undefined} createProject={params.get('create_project') === '1'}/></PorcelainLazyRoute>
+          : view === 'settings' ? <PorcelainLazyRoute><SettingsPage key={`${route.hash}\0${userEpoch}`} projectId={route.projectId} initialSection={params.get('section') || (params.has('purpose') ? 'model' : 'home')} initialPurpose={params.get('purpose') || undefined} initialFocus={params.get('focus') || undefined} initialPlatform={params.get('platform') || undefined} onReturnReceipt={receiptReturn ? () => navigate('workbench', receiptReturn) : undefined} expandProject={params.get('expand_project') || undefined} createProject={params.get('create_project') === '1'}/></PorcelainLazyRoute>
           : <PorcelainLazyRoute><CompanionPage key={route.hash} projectId={route.projectId} notices={reminderNotices} onNavigate={navigate} initialReminderId={params.get('reminder_id') || ''} initialTab={params.get('tab') || undefined} initialMode={params.get('mode') || (params.get('intent') === 'weekly_memory_review' || params.get('panel') === 'memory' ? 'review' : 'chat')}/></PorcelainLazyRoute>}
 
       </div>

@@ -845,6 +845,16 @@ def read_backup_catalog(snapshot, *, strict_io: bool = False):
     return value
 
 
+def _valid_automatic_backup_slot(job_id: str) -> bool:
+    if job_id.startswith('week-'):
+        monday = date.fromisoformat(job_id.removeprefix('week-'))
+        return monday.weekday() == 0 and job_id == f'week-{monday.isoformat()}'
+    if job_id.startswith('month-'):
+        first_day = date.fromisoformat(job_id.removeprefix('month-') + '-01')
+        return job_id == f'month-{first_day.isoformat()[:7]}'
+    return job_id == date.fromisoformat(job_id).isoformat()
+
+
 def _automatic_backup_metadata(snapshot):
     """Conservative ownership validation; parse existing metadata, never rehash."""
     try:
@@ -853,8 +863,8 @@ def _automatic_backup_metadata(snapshot):
                 or meta.get('automatic') is not True or type(meta.get('verified')) is not bool):
             return None
         created = datetime.fromisoformat(meta['created_at'])
-        job_date = date.fromisoformat(meta['job_id'])
-        if created.tzinfo is None or job_date.isoformat() != meta['job_id']:
+        job_id = meta['job_id']
+        if created.tzinfo is None or not isinstance(job_id, str) or not _valid_automatic_backup_slot(job_id):
             return None
         if meta['reason_code'] not in {None, 'backup_verification_pending', 'backup_verification_failed'}:
             return None
@@ -884,7 +894,16 @@ def _automatic_backup_metadata(snapshot):
         return None
 
 
-def prune_automatic_backups(backups, *, keep=7):
+def vault_recovery_source(operations, operation_id):
+    from .vault_operational_recovery import load_vault_recovery_operation
+
+    operation = load_vault_recovery_operation(operations_root=operations, operation_id=operation_id)
+    # 已采用的旧 Vault 恢复还要用原快照核对回滚，继续占用名额。
+    if operation.state not in {'rolled_back', 'failed'}:
+        return operation.snapshot_root
+
+
+def prune_automatic_backups(backups, *, keep=7, recovery_source=vault_recovery_source):
     """Only remove snapshots explicitly created by the automatic owner."""
     backups = Path(backups)
     if not backups.is_dir() or backups.is_symlink():
@@ -895,14 +914,15 @@ def prune_automatic_backups(backups, *, keep=7):
     if operations.exists():
         if operations.is_symlink() or not operations.is_dir():
             return
-        from .vault_operational_recovery import load_vault_recovery_operation, VaultOperationalRecoveryError
         try:
             for path in operations.glob('*.json'):
-                operation = load_vault_recovery_operation(operations_root=operations, operation_id=path.stem)
-                candidate = Path(operation.snapshot_root).resolve(strict=False)
+                snapshot = recovery_source(operations, path.stem)
+                if snapshot is None:
+                    continue
+                candidate = Path(snapshot).resolve(strict=False)
                 if candidate.parent == parent:
                     protected.add(candidate.name)
-        except (OSError, ValueError, VaultOperationalRecoveryError):
+        except (OSError, TypeError, ValueError):
             return
     owned = []
     for candidate in parent.glob('snap-auto-*'):
@@ -914,9 +934,10 @@ def prune_automatic_backups(backups, *, keep=7):
             continue
         if meta is not None:
             owned.append((meta.get('created_at', ''), candidate.name, candidate))
-    for _, _, candidate in sorted(owned, reverse=True)[keep:]:
-        if candidate.name in protected:
-            continue
+    # 恢复仍需读取的自动备份先占名额，再按时间保留其余自动备份。
+    protected_count = sum(candidate.name in protected for _, _, candidate in owned)
+    ordinary = [entry for entry in sorted(owned, reverse=True) if entry[2].name not in protected]
+    for _, _, candidate in ordinary[max(0, keep - protected_count):]:
         allowed = {'payload', 'vault-backup-manifest.json', 'backup-verification.json', 'recovery-point.json'}
         entries = {entry.name for entry in candidate.iterdir()}
         if not {'payload', 'vault-backup-manifest.json', 'backup-verification.json'} <= entries or not entries <= allowed:

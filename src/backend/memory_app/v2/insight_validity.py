@@ -1,6 +1,6 @@
 """Read confirmation facts and write only the validity sidecar under owner transactions."""
 from datetime import datetime, timezone
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 COLLECTION = 'v2_insight_validity'
 
@@ -78,7 +78,7 @@ def close(transaction, old_id, new_id, confirmed_at):
         return
     updated = marker if marker['valid_until'] is not None else {
         **marker, 'valid_until': confirmed_at, 'superseded_by': new_id}
-    if not get('retrieve', version='@3')(None, updated, operation='validity'):
+    if not get('retrieve', version=PINNED_VERSIONS['insight_validity']['version'])(None, updated, operation='validity'):
         raise ValueError('invalid_insight_validity')
     transaction.put(COLLECTION, old_id, updated,
                     expected_revision=previous.revision if previous else 0)
@@ -92,7 +92,7 @@ def backfill(records):
             if tx.read(COLLECTION, row.object_id):
                 continue
             marker = historical_validity(tx, row.object_id)
-            if marker is None or not get('retrieve', version='@3')(None, marker, operation='validity'):
+            if marker is None or not get('retrieve', version=PINNED_VERSIONS['insight_validity']['version'])(None, marker, operation='validity'):
                 continue
             tx.put(COLLECTION, row.object_id, marker, expected_revision=0)
             added += 1

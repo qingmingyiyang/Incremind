@@ -54,7 +54,7 @@ Codex 还需将 `CHRIPTMAS_DEVICE_KEY` 加入 `mcp_servers.chriptmas-memory.env_
 
 ## 你派活给它们：外部执行者
 
-工作台输入框旁可临时选择 Claude Code、Codex 或 DeepSeek Harness。只列出已安装、启用且通过当前准入的执行者，默认仍为内置。提交前会重新检查；执行失败会显示失败原因。
+在工作台输入框里输入 `/` 选执行者一项（或输入 `@`），可临时选择 Claude Code、Codex 或 DeepSeek Harness，选中的执行者显示在输入框下方的发送范围一行。只列出已安装、启用且通过当前准入的执行者，默认仍为内置。提交前会重新检查；执行失败会显示失败原因。
 
 Windows 本机自动发现 Codex `0.156.1`、Claude Code `2.1.257` 及后续 `2.1` 补丁版；本轮已核对官方原生 [Claude Code `2.1.316`](https://github.com/anthropics/claude-code/releases/tag/v2.1.316) 的隔离 MCP 接入。运行器须有可发现的原生可执行文件，其路径及上层目录须为本机实体路径，符号链接或 junction 会被拒绝。安装后重启 Incremind，让可信启动装配重新发现版本。
 
@@ -135,3 +135,65 @@ Windows 原生运行器、完整应用界面及桌面手机明暗检查使用隔
 | Codex | `.agents/skills/<name>/` | `~/.agents/skills/<name>/` |
 
 位置依据 [Claude Code](https://code.claude.com/docs/en/skills) 和 [Codex](https://learn.chatgpt.com/docs/build-skills) 的官方说明。导出不会安装客户端，也不会自动写入这些目录。
+
+### Windows 电脑端同步
+
+在设置的连接分组展开同步，生成配对码并复制命令。在仓库目录执行：
+
+```powershell
+apps\sync\incremind-sync.cmd pair --server https://memory.example.com --code <配对码>
+apps\sync\incremind-sync.cmd run
+apps\sync\incremind-sync.cmd status
+```
+
+配对地址与浏览器访问入口相同。同步程序使用仓库 `.venv` 的 Python，只在 Windows 保存设备钥匙，沿用 DPAPI 加密。配置和运行状态位于 `%APPDATA%\Incremind\sync\`，状态只包含时间、结果、数量和原因码。设备在设置中作废后失去访问权限。
+
+配对保存成功后读取一次清单，登记该电脑的同步程序，此时上次同步时间仍为空。登记暂时失败会返回 `registration: pending` 和非零退出码，已保存的设备配置继续有效，执行 `run` 可以重试。此步骤不写入技能文件或使用计数。
+
+Codex 同步到 `$CODEX_HOME/skills`，未设置时为 `~/.codex/skills`。Claude Code 同步到 `~/.claude/skills`，显式设置 `CLAUDE_CONFIG_DIR` 时随配置目录迁移。配对时保存实际绝对路径，之后调整目录需要重新配对。同步程序只向各客户端的一处目录写入。
+
+`run` 读取已明确发布的方法并回报写入、冲突和移除结果。新目录使用 `incremind-*` 名称和 `.incremind-managed` 标记，手写同名目录保留并回报冲突。已审阅的非前缀草稿需要明确接管后才能同步。撤回或关闭一边外发开关，会在下一次成功同步时移除对应的管理目录；已接管的手写目录只移除标记。服务器失联或清单无效时保留现有目录，退出码为非零。目录内的重解析点会阻止替换或删除。
+
+需要周期运行时执行 `apps\sync\incremind-sync.cmd install`，为当前 Windows 用户登记每 30 分钟和登录时的任务，使用 `pythonw.exe`。`uninstall` 核对任务命令属于当前仓库后删除这两个任务。自动化验收只检查生成的命令，真实任务登记和实际 Codex、Claude Code 会话载入留在设备试用验收。
+
+### 发布与同步格式核查
+
+核查日期为 2026-11-18，本机 Codex CLI 为 0.156.1。服务器发布只由明确的发布或更新动作触发，确认认识仅保存确认事实。发布、更新、撤回各保存一条回执，两边共同发布时仍对应一个用户动作。同步清单每次重查两边的外发开关与来源私密，内容更新需再次明确发布。
+
+| 客户端 | 用户技能目录与配置 | 载入时刻 |
+|---|---|---|
+| Codex | 当前官方用户目录为 `$HOME/.agents/skills/<name>/`。`$CODEX_HOME/skills/<name>/` 仍受兼容支持；显式设置 `CODEX_HOME` 时该兼容目录随之改变，`$HOME/.agents/skills` 仍独立存在 | 先载入技能名称、描述及路径，选用后读取正文；当前客户端可检测技能变化 |
+| Claude Code | `~/.claude/skills/<name>/`；设置 `CLAUDE_CONFIG_DIR` 时，skills 随整个配置目录迁移。`--add-dir` 还能提供额外目录内的 `.claude/skills` | 启动时载入名称及描述，选用后读取正文；现有目录支持监听，新建顶层技能目录可用 `/reload-skills` 刷新 |
+
+两边均生成 YAML frontmatter 的 `name` 和 `description`，使用标准 JSON 序列化器输出 YAML 支持的流式映射，以保护冒号、引号和换行等内容，校验时由既有 PyYAML 解析。发布的可移植口径沿用 [Agent Skills 规范](https://agentskills.io/specification)：名称不超过 64 个字符，使用小写 ASCII 字母、数字和单个连字符，目录与名称一致；描述非空且不超过 1024 个字符。本产品把条件连接为单行并限制在 200 个字符内。默认名称严格使用 `incremind-` 加认识编号去掉非字母数字后的前 8 位；明确审阅的草稿保留其名称。同目标的名称碰撞返回冲突，已有发布内容保持原样。
+
+Codex 0.156.1 的实际读取器校验名称最多 64 个字符及描述非空，描述没有读取器级长度上限；官方技能编写校验器使用 1024 个字符上限。Claude Code 当前文档允许省略 frontmatter 并推导名称和描述，没有声明将 64 与 1024 作为运行时拒绝阈值，因此这里采用跨客户端编写规范。两边均可以按描述自动匹配；已经进入会话的正文保留在会话中，更新文件后是否采用新版仍需在实际客户端验收。
+
+Codex 的兼容目录证据来自官方 0.156.1 源码：[技能根目录](https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/ext/skills/src/host_roots.rs)、[CODEX_HOME 配置读取](https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/config/src/loader/local.rs)、[用户配置目录推导](https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/config/src/state.rs)。源码明确把 `$CODEX_HOME/skills` 保留为兼容目录。按路径去重的[技能合并实现](https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/ext/skills/src/loader/host_merge.rs)不会把不同目录的同名技能合并为一个；本产品同步时应避免同时安装两份同名副本。字段证据见[实际解析器](https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/skills/src/parser.rs)与[官方编写校验器](https://github.com/openai/skills/blob/main/skills/.system/skill-creator/scripts/quick_validate.py)。Claude 配置迁移依据[官方配置目录说明](https://code.claude.com/docs/en/claude-directory)，技能发现与刷新依据[官方技能说明](https://code.claude.com/docs/en/skills)。
+
+### 本机使用记录
+
+设置连接分组中的读取使用记录默认关闭。打开后，同步程序增量扫描配对时保存的客户端目录，只上传本产品已发布且本机标记有效的技能事件。安装同步程序的压缩记录依赖：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r apps\sync\requirements.txt
+```
+
+核查日期为 2026-11-19。解析白名单为 Codex CLI 0.156.1、0.170.0 和 Claude Code 2.1.327。其他版本及未识别的结构仅在本机记为未知。Claude Code 的两类斜线调用记录已经用同版本官方 Windows 客户端在隔离目录核对。
+
+| 客户端 | 读取位置 | 能确认的事件 |
+|---|---|---|
+| Codex | `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<日期时间>-<会话UUID>.jsonl`，以及 `archived_sessions`；支持 `.jsonl.zst` 和带恢复 UUID 的官方文件名 | `session_meta.payload.cli_version` 为白名单版本；`response_item` 中 `namespace=skills`、`name=read` 的调用与相同 `call_id` 的原生读取结果配对。仅接收省略 resource、第一页的读取，结果必须唯一指向本产品管理目录 |
+| Claude Code | `$CLAUDE_CONFIG_DIR/projects/<项目目录>/<会话UUID>.jsonl`，以及会话的 `subagents/agent-<id>.jsonl` | 2.1.327 的终端或 `--print` 斜线调用。会话中的命令记录和原生展开记录必须同会话、同提示编号，后者的父记录指向前者。展开记录开头的实际技能目录必须精确对应当前同步清单与有效管理标记。仅有 Skill 工具名及结果的记录按来源未知处理 |
+
+Codex 的未设置目录为 `~/.codex`，Claude Code 为 `~/.claude`。扫描拒绝重解析点，使用标准 JSON 解析器和 python-zstandard 解压器。Codex 的读取结构依据 [0.156.1 read.rs](https://github.com/openai/codex/blob/rust-v0.156.1/codex-rs/ext/skills/src/tools/read.rs)、[0.170.0 read.rs](https://github.com/openai/codex/blob/rust-v0.170.0/codex-rs/ext/skills/src/tools/read.rs) 及[协议序列化](https://github.com/openai/codex/blob/rust-v0.170.0/codex-rs/protocol/src/models.rs)。0.170.0 的 installations 仅支持唯一 executor 位置，多位置或截断结果保持未知。显式 resource 的主文件身份不足时保持未知。读取结果的 success 不会写进该协议的记录，确认依据是完整的原生读取结果结构。
+
+Claude Code 的官方技能生命周期把 `/技能名` 和自动调用均视为调用。2.1.327 的实际会话在载入正文时生成带 `isMeta` 和 `turnCompanion` 的展开记录。已匹配的外部目录归为其他技能。仅有自动 Skill 工具名和成功结果时，缺少可核对的实际位置，仍保留本机未知计数。[官方技能说明](https://code.claude.com/docs/en/skills#skill-content-lifecycle) · [Skill 工具标识](https://github.com/anthropics/claude-code/blob/v2.1.327/mods/sec-default/hooks/skill-row/is-skill-row.ts)
+
+聊天文字中的技能名、模型输出的命令、普通文件读取、技能列表和压缩时重新附加的正文均不计数。跨增量读取等待后半条记录时，暂存调用编号、时间、必要的技能名及用于关联的提示编号和入口类型。检测到的事件表示技能正文已载入当前会话。
+
+上传事件严格只有 `name`、`time`、`target`。服务端按三字段去重，按事件时间回看发布、更新与撤回回执，确定当时的来源认识。当前同名技能不会承接另一份历史技能的事件。正文、参数、工具输出和本机会话路径均不上传，也不写入本机读取位置文件。
+
+`%APPDATA%\Incremind\sync\cursors.json` 保存文件身份、大小、修改时间、已读字节位置、已识别版本及待配对调用的最小元数据。压缩文件使用解压后的读取位置；文件身份、大小和修改时间未变时直接跳过。未结束的最后一行留到文件增长后继续读取。文件替换或截断后重新读取，服务端去重保证重试不重复增强。
+
+每批最多上传 120 个事件，全部取得有效服务端回执后才保存本轮读取位置。中间失败保留原位置，下一轮重新发送已处理的部分并由服务器去重。当次文件回报成功后，读取当前配对设备的 last_sync_at，核对它已经改变，以实际提交事务的服务时间作为已达到的下界。旧心跳和其他设备的时间均不能确认本轮事件。晚于该时间的事件仅以三字段留在本机，下一次同步再核对；缺少有效时间时明确失败并保留原位置。关闭读取开关时不扫描会话、不上传事件、不生成或推进读取位置文件。

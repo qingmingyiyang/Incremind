@@ -1,6 +1,9 @@
 import logging
 from datetime import datetime, timezone
+from typing import Annotated, Literal
 from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from backend.recognition import RecognitionConflict
 from core.storage_provider import SQLiteUnitOfWorkConflict
@@ -10,9 +13,10 @@ from ..structured_generation import InvalidStructuredOutput
 from ..transaction_records import TransactionRecords
 from .intent import parse_scope_tag
 from .memory_turn import MemoryTurn
-from .policies import get, version
+from .policies import PINNED_VERSIONS, get, version
+from .policies.material_angles import _RESERVED_LABELS
 from .policies.project_angle_learning import (
-    AngleProposal, DISMISS_WINDOW, INACTIVE_WINDOW, MAX_EXAMPLES, MIN_DAYS, MIN_QUESTIONS, QUESTION_WINDOW,
+    DISMISS_WINDOW, INACTIVE_WINDOW, MAX_EXAMPLES, MIN_DAYS, MIN_QUESTIONS, QUESTION_WINDOW,
 )
 from .privacy import egress_allowed, is_private_project
 from .signals import SignalService, _fact_time
@@ -23,6 +27,33 @@ ANGLES = 'v2_project_angles'
 PROPOSALS = 'v2_project_angle_proposals'
 _LOGGER = logging.getLogger(__name__)
 _ANGLE_FIELDS = ('id', 'label', 'focus', 'kind', 'refines', 'triggers')
+
+CoreAngle = Literal['time_place', 'evidence', 'terms', 'wording', 'conclusion', 'viewpoint', 'reasoning', 'sentiment']
+Trigger = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
+
+
+class AngleProposal(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8)]
+    focus: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    kind: Literal['extract', 'interpret']
+    refines: CoreAngle | None
+    triggers: Annotated[list[Trigger], Field(min_length=1, max_length=6)]
+
+    @field_validator('label')
+    @classmethod
+    def available_label(cls, label):
+        if label in _RESERVED_LABELS or '\n' in label or '\r' in label:
+            raise ValueError('project_angle_label_reserved')
+        return label
+
+    @field_validator('triggers')
+    @classmethod
+    def distinct_triggers(cls, triggers):
+        if len({trigger.casefold() for trigger in triggers}) != len(triggers):
+            raise ValueError('project_angle_triggers_not_distinct')
+        return triggers
 
 
 def _angles(row):
@@ -113,7 +144,7 @@ class ProjectAngles:
         dismissed = {row.payload['gap_id'] for row in self.records.list_matching('v2_gap_dismissals', project_id=project)}
         missing = {identity for group in gaps.payload['items'] if group['unresolved'] and group['id'] not in dismissed
             for identity in group['turn_ids']} if gaps else set()
-        route, related = get('angle_route'), get('gap', version='@1').related
+        route, related = get('angle_route'), get('gap', version=PINNED_VERSIONS['project_angle_gap']['version']).related
         learned = active_angles(self.records, project)
         groups = []
         for fact in questions:
@@ -129,7 +160,7 @@ class ProjectAngles:
                 and len({fact[2].astimezone(self.local_timezone).date() for fact in group}) >= MIN_DAYS]
 
     def _known(self, reader, project, question, now, settings_revision):
-        related = get('gap', version='@1').related
+        related = get('gap', version=PINNED_VERSIONS['project_angle_gap']['version']).related
         for row in reader.list(PROPOSALS):
             value = row.payload
             if value['project_id'] != project:

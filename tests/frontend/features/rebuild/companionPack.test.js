@@ -6,7 +6,7 @@ import {
   loadCompanionPack,
   resolveCompanionState,
   validateCompanionPack,
-} from "@src/features/rebuild/companionPack";
+} from "@src/features/companion/companionPack";
 
 function validPack() {
   return {

@@ -80,10 +80,13 @@ it('checks backend method eligibility on the insight menu before composing', asy
   eligible = [methods[1]];
   render(<Library projectId="alpha" projects={[{ id: 'alpha', name: '阅读项目', scenes: ['阅读'] }]}/>); await settle();
   fireEvent.click(screen.getByRole('button', { name: methods[0].text })); await settle();
-  fireEvent.click(screen.getByRole('button', { name: '更多', exact: true }));
-  fireEvent.click(screen.getByRole('button', { name: '导出为 skill', exact: true })); await settle();
-  expect(skillCalls('/methods')[0].query.get('scene')).toBe('阅读');
-  expect(screen.getByRole('alert')).toHaveTextContent('认识已变化');
+  fireEvent.click(screen.getByRole('button', { name: '资料库更多' }));
+  const readsBeforeExport = skillCalls('/methods').length;
+  fireEvent.click(screen.getByRole('menuitem', { name: '导出为 skill', exact: true })); await settle();
+  const exportReads = skillCalls('/methods').slice(readsBeforeExport);
+  expect(exportReads).toHaveLength(1);
+  expect(exportReads[0].query.get('scene')).toBe('阅读');
+  expect(within(screen.getByRole('dialog', { name: 'skill 草稿' })).getByRole('alert')).toHaveTextContent('认识已变化');
   expect(screen.queryByLabelText('名称')).not.toBeInTheDocument();
   expect(requests.filter(row => row.method === 'POST' && row.path.includes('/skill-exports'))).toHaveLength(0);
 });
@@ -159,7 +162,7 @@ it('serializes double review clicks and preserves an edit on CAS failure', async
   fireEvent.click(screen.getByRole('button', { name: '审阅' })); fireEvent.click(screen.getByRole('button', { name: '审阅' }));
   expect(skillCalls('/review')).toHaveLength(1);
   await act(async () => delay.resolve(response({ detail: 'skill_revision_conflict' }, 409)));
-  expect(screen.getByRole('alert')).toHaveTextContent('内容已变化');
+  expect(within(screen.getByRole('dialog', { name: 'skill 草稿' })).getByRole('alert')).toHaveTextContent('内容已变化');
   expect(screen.getByRole('button', { name: '下载 ZIP' })).toBeDisabled();
   expect(screen.getByRole('textbox', { name: '步骤 1', exact: true })).toHaveValue('整理证据');
 });
@@ -207,7 +210,7 @@ it('replaces a conflicted generation key only after explicitly rereading an unsa
   delay = { ...deferred(), match: row => row.path.endsWith('/generate') };
   fireEvent.click(screen.getByRole('button', { name: '生成草稿' }));
   await act(async () => delay.resolve(response({ detail: 'skill_generation_basis_changed' }, 409)));
-  expect(screen.getByRole('alert')).toHaveTextContent('内容已变化');
+  expect(within(screen.getByRole('dialog', { name: 'skill 草稿' })).getByRole('alert')).toHaveTextContent('内容已变化');
   expect(screen.queryByRole('button', { name: '生成草稿' })).not.toBeInTheDocument();
   const oldKey = skillCalls('/generate')[0].body.key;
   delay = null; fireEvent.click(screen.getByRole('button', { name: '重新读取' })); await settle();
@@ -224,7 +227,7 @@ it('refuses regeneration when a saved method is no longer eligible instead of dr
   eligible = [methods[1]]; draft.needs_update = true; await openDraft();
   fireEvent.click(screen.getByRole('button', { name: '重新生成' })); await settle();
   expect(skillCalls('/regenerate')).toHaveLength(0);
-  expect(screen.getByRole('alert')).toHaveTextContent('认识已变化');
+  expect(within(screen.getByRole('dialog', { name: 'skill 草稿' })).getByRole('alert')).toHaveTextContent('认识已变化');
   expect(screen.getByRole('textbox', { name: '步骤 1', exact: true })).toHaveValue('整理证据');
 });
 

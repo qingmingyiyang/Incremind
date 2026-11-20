@@ -3,7 +3,7 @@ import { UserSpaceHeader } from './UserSpaceHeader';
 import { Icon } from './Icon';
 import { StatusDot } from './StatusDot';
 import { ProjectSwitcher } from './ProjectSwitcher';
-import { applyTheme } from '../../features/rebuild/themeBootstrap';
+import { applyTheme } from '../../features/settings/themeBootstrap';
 import './shell.css';
 const navigation = [['workbench', '工作台', 'workspace'], ['library', '资料库', 'library'], ['settings', '设置', 'settings']];
 export function Shell({ active = 'workbench', project, projectScopeKind = 'personal', projects = [], onProjectChange, blockedViews = {}, bearState = 'ready', reminderNotice = false, children, tray, onNavigate, onCompanion, headerStart, date = new Date() }) {

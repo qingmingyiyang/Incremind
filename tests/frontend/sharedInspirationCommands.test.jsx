@@ -1,9 +1,10 @@
 import React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { newSharedInspirationCommand, markSharedInspirationCommand, sharedInspirationCommands, sharedInspirationResult } from '../../src/frontend/src/features/shared-projects/sharedInspirationCommands';
 import { sharedInspirationRequest } from '../../src/frontend/src/features/workbench/workbenchScope';
 import { SharedInspirationReceipts } from '../../src/frontend/src/features/shared-projects/SharedInspirationReceipts';
+import { SharedRequestState } from '../../src/frontend/src/features/shared-projects/SharedRequestState';
 import { Composer } from '../../src/frontend/src/shared/ui/Composer';
 
 afterEach(() => { cleanup(); localStorage.clear(); });
@@ -40,7 +41,7 @@ describe('共享灵感原命令和能力', () => {
   });
   it('原Composer只呈现允许的共享动作，移除写权限后清除旧选中动作的执行资格', () => {
     const view = render(<Composer allowFiles={false} allowedIntents={['ask', 'inspiration']}/>);
-    fireEvent.click(screen.getByRole('button', { name: '选择动作' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '输入' }), { target: { value: '/' } });
     expect(screen.getAllByRole('menuitem')).toHaveLength(2);
     fireEvent.click(screen.getByRole('menuitem', { name: /灵感/ }));
     expect(screen.getByText('灵感')).toBeTruthy();
@@ -48,6 +49,57 @@ describe('共享灵感原命令和能力', () => {
     view.rerender(<Composer allowFiles={false} fixedIntent="ask" allowedIntents={['ask']}/>);
     expect(screen.queryByText('灵感')).toBeNull();
     expect(screen.getByText('问')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '选择动作' }).disabled).toBe(true);
+    fireEvent.change(screen.getByRole('textbox', { name: '输入' }), { target: { value: '/' } });
+    expect(screen.queryByRole('menu')).toBeNull();
   });
+});
+
+it.each([
+  ['task', 'accepted', {}, 'done', '原任务已受理', '查看原回执', 'view'],
+  ['task', 'preparing', {}, 'processing', '原任务正在准备', '核对', 'check'],
+  ['task', 'unknown', {}, 'pending', '原任务结果待核对', '核对', 'check'],
+  ['task', 'not_received', {}, 'failed', '原任务未受理', '核对', 'check'],
+  ['task', 'not_received', { canWrite: true }, 'failed', '原任务未受理', '继续原请求', 'continue'],
+  ['task', 'not_received', { tooLong: true }, 'failed', '原任务未受理 · 文字超出上限', '结束原请求', 'dismiss'],
+  ['task', 'storage_error', {}, 'failed', '任务记录未读取', '核对任务记录', 'check'],
+  ['remember', 'checking', {}, 'processing', '核对记住记录', '核对', 'check'],
+  ['remember', 'accepted', {}, 'done', '原记住已受理', '查看回执', 'view'],
+  ['remember', 'preparing', {}, 'processing', '正在准备', '核对', 'check'],
+  ['remember', 'failed', {}, 'failed', '记住未受理', '关闭', 'dismiss'],
+  ['remember', 'failed', { canResume: true }, 'failed', '记住未受理', '核对', 'check'],
+  ['remember', 'not_received', { canResume: true, canWrite: true }, 'failed', '原请求未受理', '继续原请求', 'continue'],
+  ['remember', 'unknown', {}, 'pending', '记住结果待核对', '核对', 'check'],
+  ['remember', 'storage_error', {}, 'failed', '记住记录未读取', '核对', 'check'],
+  ['inspiration', 'storage_error', {}, 'failed', '灵感记录未读取', '核对', 'check'],
+])('%s %s 只显示一个动作和状态点', (kind, status, options, dot, message, label, choice) => {
+  const actions = [];
+  render(<SharedRequestState kind={kind} status={status} {...options} onAction={mode => actions.push(mode)}/>);
+  const state = screen.getByRole('status');
+  expect(state).toHaveAttribute('title', message);
+  expect(state).not.toHaveTextContent(message);
+  expect(within(state).getByRole('img')).toHaveAttribute('data-state', dot);
+  expect(within(state).getAllByRole('button')).toHaveLength(1);
+  fireEvent.click(within(state).getByRole('button', { name: label }));
+  expect(actions).toEqual([choice]);
+});
+
+it.each([
+  ['unknown', true, false, '结果待核对', 'pending', '核对', 'read'],
+  ['not_received', false, true, '尚未受理', 'failed', '核对', 'read'],
+  ['not_received', true, false, '尚未受理', 'failed', '重试', 'retry'],
+  ['not_received', true, true, '尚未受理', 'failed', '重试', null],
+])('共享灵感 %s 在写权限及忙碌条件下只显示一个动作', (phase, canWrite, retryDisabled, message, dot, label, mode) => {
+  const command = newSharedInspirationCommand('scope-one', 'same-project', '人工灵感原文', 'receipt-command');
+  const unresolved = markSharedInspirationCommand(command, phase);
+  const actions = [];
+  render(<SharedInspirationReceipts projectId="same-project" canWrite={canWrite} retryDisabled={retryDisabled}
+    state={{ commands: [unresolved], values: {}, errorId: unresolved.id, error: '原记录待核对',
+      read: record => actions.push(['read', record.id]), retry: record => actions.push(['retry', record.id]) }}/>);
+  const state = screen.getByRole('status');
+  expect(state).toHaveAttribute('title', `${message} · 原记录待核对`);
+  expect(state).not.toHaveTextContent(message);
+  expect(within(state).getByRole('img')).toHaveAttribute('data-state', dot);
+  expect(within(state).getAllByRole('button')).toHaveLength(1);
+  fireEvent.click(within(state).getByRole('button', { name: label }));
+  expect(actions).toEqual(mode ? [[mode, command.id]] : []);
 });

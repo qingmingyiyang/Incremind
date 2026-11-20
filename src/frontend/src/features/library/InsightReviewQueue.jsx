@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DraftConflictView, Icon, StatusDot } from '../../shared/ui';
+import { Button, DraftConflictView, Icon, StatusDot } from '../../shared/ui';
 import { deviceIdentity, isDeviceIdentity } from '../../shared/api/deviceTransport';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
 import { libraryApi } from './libraryApi';
@@ -164,8 +164,14 @@ export function InsightReviewQueue({ projectId, projects, scene, query, detailEr
     && detail?.insight?.state === 'pending' && Boolean(writableProject);
   const canDefer = !busy && !editing && !mergeBusy && !supersessionBlocked && !conflict && !readingConflict;
   const evidenceDetail = detail?.needs_detail_read ? null : detail;
+  const evidenceRows = (evidenceDetail?.evidence || []).map((evidence, index) => <section className="library-queue-evidence" key={`${evidence.source_id}:${evidence.document_id}:${index}`}>
+    <header><Icon name="book" size={14}/><span data-user-content="">{evidence.title}</span><button type="button" className="library-queue-open" aria-label="打开原件" title="打开原件" disabled={busy || editing || mergeBusy} onClick={() => onOpenEvidence(evidence, detail)}><Icon name="open" size={14}/></button></header>
+    <blockquote data-user-content="">{evidence.window.pre}<mark>{evidence.window.quote}</mark>{evidence.window.post}</blockquote>
+  </section>);
   const relation = evidenceDetail?.insight?.hint, related = relation?.target;
   const location = id => id === 'me' ? '所有项目（我）' : `${projects.find(project => project.id === id)?.name || id}${id === actualProject && current?.scene ? ` / ${current.scene}` : ''}`;
+  const destination = detail ? location(capabilities.move ? target : actualProject) : null;
+  const destinationLabel = destination ? `确认后在 ${destination} 生效` : undefined;
   function handleActionKey(event) {
     const action = reviewShortcut({ key: event.key, composing: event.nativeEvent.isComposing || event.keyCode === 229,
       repeat: event.repeat, modified: event.ctrlKey || event.metaKey || event.altKey || event.shiftKey,
@@ -194,41 +200,43 @@ export function InsightReviewQueue({ projectId, projects, scene, query, detailEr
     {!navigation && conflictView}
     {!items && !error && <p className="library-meta" role="status">读取中</p>}
     {current && <article className="library-queue-card" aria-label="当前待确认认识">
-      <div className="library-queue-meta"><StatusDot state="pending"/><span>待确认</span><span className="library-queue-scope">#{projects.find(project => project.id === actualProject)?.name || actualProject}{current.scene ? `/${current.scene}` : ''}</span></div>
+      {/* 状态只用状态点（可访问名称为待确认）；项目、场景、正文和条件都是用户内容 */}
+      <div className="library-queue-meta"><StatusDot state="pending"/><span className="library-queue-scope" data-user-content="">#{projects.find(project => project.id === actualProject)?.name || actualProject}{current.scene ? `/${current.scene}` : ''}</span></div>
       {editing ? <div className="library-edit"><label>认识正文<textarea ref={editor} autoFocus aria-label="编辑待确认认识" value={text} disabled={busy || readingConflict} onChange={event => setText(event.target.value)}/></label>
         <label>适用条件<textarea value={conditions} disabled={busy || readingConflict} onChange={event => setConditions(event.target.value)}/></label></div>
-        : <><p ref={heading} tabIndex={-1} className="library-queue-text">{detail?.insight?.text || current.text}</p>
-          {detail && <div className="library-queue-conditions"><span>适用条件</span>{detail.insight.conditions.length > 0
-            ? <ul className="library-conditions">{detail.insight.conditions.map((value, index) => <li key={index}>{value}</li>)}</ul>
-            : <p>未设条件</p>}</div>}</>}
+        : <><p ref={heading} tabIndex={-1} className="library-queue-text" data-user-content="">{detail?.insight?.text || current.text}</p>
+          {detail?.insight.conditions.length > 0 && <div className="library-queue-conditions"><span>适用条件</span>
+            <ul className="library-conditions" data-user-content="">{detail.insight.conditions.map((value, index) => <li key={index}>{value}</li>)}</ul></div>}</>}
       {!evidenceDetail && !error && <p className="library-meta" role="status">读取依据中</p>}
       {evidenceDetail?.insight?.state === 'pending' && <InsightSource source={detail.insight.source} onReference={onReference
         ? reference => requestNavigation(() => onReference(reference)) : undefined}/>}
-      {evidenceDetail?.evidence?.map((evidence, index) => <section className="library-queue-evidence" key={`${evidence.source_id}:${evidence.document_id}:${index}`}>
-        <header><Icon name="book" size={14}/><span>{evidence.title}</span><button type="button" disabled={busy || editing || mergeBusy} onClick={() => onOpenEvidence(evidence, detail)}>打开原件<Icon name="open" size={14}/></button></header>
-        <blockquote>{evidence.window.pre}<mark>{evidence.window.quote}</mark>{evidence.window.post}</blockquote>
-      </section>)}
-      {evidenceDetail && !detail.evidence?.length && !detail.insight.source && <p className="library-meta">暂无可核对的原句</p>}
+      {evidenceRows[0]}
+      {evidenceRows.length > 1 && <details key={current.id} className="library-queue-evidence-more">
+        <summary>原件 {evidenceRows.length - 1}</summary>{evidenceRows.slice(1)}
+      </details>}
+      {evidenceDetail && !evidenceRows.length && !detail.insight.source && <p className="library-meta" role="img" aria-label="暂无可核对的原句" title="暂无可核对的原句"><Icon name="book" size={16}/></p>}
       {related && <div className="library-queue-related"><Icon name={relation.relation} size={16}/><div>
         <strong>{reviewRelationLabels[relation.relation] || '已有认识'}</strong>
-        <p>{related.text}</p>
-        {related.conditions?.length > 0 && <ul className="library-conditions" aria-label="旧认识适用条件">{related.conditions.map((value, index) => <li key={index}>{value}</li>)}</ul>}
-        {onOpenInsight && (scopeKind !== 'shared' || !related.project_id || related.project_id === projectId) && <button type="button" disabled={busy || editing || mergeBusy} onClick={() => requestNavigation(() => onOpenInsight(related, related.project_id || actualProject))}>打开旧认识</button>}
-      </div></div>}
+        <p data-user-content="">{related.text}</p>
+        {related.conditions?.length > 0 && <ul className="library-conditions" data-user-content="" aria-label="旧认识适用条件">{related.conditions.map((value, index) => <li key={index}>{value}</li>)}</ul>}
+      </div>
+        {onOpenInsight && (scopeKind !== 'shared' || !related.project_id || related.project_id === projectId) && <button type="button" className="library-queue-open" aria-label="打开旧认识" title="打开旧认识" disabled={busy || editing || mergeBusy} onClick={() => requestNavigation(() => onOpenInsight(related, related.project_id || actualProject))}><Icon name="open" size={14}/></button>}
+      </div>}
       {capabilities.move && available.some(project => project.id !== actualProject) && <label className="library-queue-target">确认到<select aria-label="确认到" value={target} disabled={!canAct || editing} onChange={event => setTarget(event.target.value)}>
         {!available.some(project => project.id === actualProject) && <option value={actualProject}>当前项目</option>}
         {available.map(project => <option key={project.id} value={project.id}>{project.id === 'me' ? '我' : `#${project.name}`}</option>)}
       </select></label>}
-      {detail && <p className="library-meta library-queue-destination">确认后在 {location(capabilities.move ? target : actualProject)} 生效</p>}
+      {destination && <p className="library-meta library-queue-destination" title={destinationLabel}><span data-user-content="">{destination}</span></p>}
+      {/* 四个动作沿用原用词：确认红底，编辑与丢弃描边，暂缓为文字动作 */}
       <div ref={actions} role="group" aria-label="当前认识操作" onKeyDown={handleActionKey} className="library-actions library-queue-actions">
-        <button type="button" disabled={!canDefer} onClick={() => setDeferred(previous => new Set([...previous, current.id]))}>暂缓</button>
-        <button type="button" title="操作区内按 D 丢弃" aria-keyshortcuts="D" disabled={!canAct || editing} onClick={() => act('drop')}><Icon name="drop" size={16}/>丢弃</button>
-        {capabilities.edit && (editing ? <><button type="button" disabled={busy || readingConflict || Boolean(conflict) || !text.trim()} onClick={() => act('edit')}>保存</button><button type="button" disabled={busy || readingConflict} onClick={resetEdit}>取消</button></> : <button type="button" title="操作区内按 E 编辑" aria-keyshortcuts="E" disabled={!canAct} onClick={() => setEditing(true)}><Icon name="code" size={16}/>编辑</button>)}
+        <Button variant="link" disabled={!canDefer} onClick={() => setDeferred(previous => new Set([...previous, current.id]))}>暂缓</Button>
+        <Button variant="outline" title="操作区内按 D 丢弃" aria-keyshortcuts="D" disabled={!canAct || editing} onClick={() => act('drop')}><Icon name="drop" size={16}/>丢弃</Button>
+        {capabilities.edit && (editing ? <><Button variant="outline" disabled={busy || readingConflict || Boolean(conflict) || !text.trim()} onClick={() => act('edit')}>保存</Button><Button variant="outline" disabled={busy || readingConflict} onClick={resetEdit}>取消</Button></> : <Button variant="outline" title="操作区内按 E 编辑" aria-keyshortcuts="E" disabled={!canAct} onClick={() => setEditing(true)}><Icon name="code" size={16}/>编辑</Button>)}
         {supersession?.onOpen && !supersession.lockedCandidate && detail?.insight?.state === 'pending' && writableProject
-          && <button type="button" disabled={!canAct || editing || readingConflict || Boolean(conflict)}
+          && <Button variant="outline" disabled={!canAct || editing || readingConflict || Boolean(conflict)}
             onClick={() => { if (!pending.current && canAct && isDeviceIdentity(owner.current)) supersession.onOpen(detail); }}>
-            <Icon name="supersedes" size={16}/>取代已有认识</button>}
-        <button type="button" className="library-primary" disabled={!canAct || editing} onClick={() => act('confirm')}><Icon name="check" size={16}/>确认</button>
+            <Icon name="supersedes" size={16}/>取代已有认识</Button>}
+        <Button variant="primary" className="library-queue-confirm" title={destinationLabel} disabled={!canAct || editing} onClick={() => act('confirm')}><Icon name="check" size={16}/>确认</Button>
       </div>
     </article>}
     {(capabilities.merge || sharedMerge) && <InsightMergeReview key={sharedMerge?.storage || projectId}
@@ -238,10 +246,10 @@ export function InsightReviewQueue({ projectId, projects, scene, query, detailEr
         if (latest.current?.dirty || latest.current?.conflict) requestNavigation(reload); else reload();
       }}
       onOpenTarget={onOpenInsight ? (row, project) => requestNavigation(() => onOpenInsight(row, project)) : undefined}/>}
-    {remaining?.length > 1 && <div className="library-queue-next"><StatusDot state="pending"/><span>{remaining[1].text}</span></div>}
+    {remaining?.length > 1 && <div className="library-queue-next"><StatusDot state="pending"/><span data-user-content="">{remaining[1].text}</span></div>}
     {remaining?.length === 0 && <div className="library-queue-finished"><p>{items.length ? `${items.length} 条暂缓` : completed ? `${results.confirmed} 确认 · ${results.dropped} 丢弃` : '没有待确认的认识'}</p>
-      {items.length > 0 && <button type="button" onClick={() => setDeferred(new Set())}>继续审核</button>}
-      <button type="button" onClick={() => requestNavigation(onBack)}>回到列表</button></div>}
+      {items.length > 0 && <Button variant="outline" onClick={() => setDeferred(new Set())}>继续审核</Button>}
+      <Button variant="outline" onClick={() => requestNavigation(onBack)}>回到列表</Button></div>}
     <DraftNavigationDialog guard={guard} busy={busy || readingConflict || mergeBusy || supersession?.busy} dirty={dirty}
       canSave={!conflict && (!dirty || canAct && Boolean(text.trim()))} conflict={conflictView} error={error}
       onSave={() => act('edit')} onDiscard={() => {

@@ -1,89 +1,71 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import SettingsPage from '@src/features/settings/SettingsPage';
+import { realSettingsServer, delayedRequest } from './integration-settings/realSettingsServer';
 
-const defaults = () => ({ revision: 7, allow_remote: false, include_profile: true, daily_limit: 200, clients: { claude: true, codex: true } });
-const copy = value => JSON.parse(JSON.stringify(value));
-const response = (value, status = 200) => ({ ok: status < 400, status, json: async () => copy(value) });
-const settle = async () => act(async () => {});
-let value, writes, onRead, onWrite, proxyWrites, onProxyWrite;
-beforeEach(() => {
-  vi.stubEnv('DEV', false);
-  value = { model: {
-    generation: { revision: 3, model: 'writer', configured: true, enabled: true, allow_remote: false },
-    generation_mode: { mode: 'api', revision: 2, local_enabled: false, local_model_installed: false },
-    embedding: {}, rerank: {}, asr: {},
-  }, privacy: { revision: 6, private_projects: [] }, external_agent: defaults(),
-    external_proxy: { revision: 4, record_conversations: { claude: false, codex: false } } };
-  writes = []; onRead = null; onWrite = null;
-  proxyWrites = []; onProxyWrite = null;
-  vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
-    const path = new URL(url, 'http://localhost').pathname;
-    if (path === '/api/v2/settings' && (!init.method || init.method === 'GET')) return onRead ? onRead() : response(value);
-    if (path === '/api/v2/projects') return response({ items: [] });
-    if (path === '/api/v2/settings/external-proxy' && init.method === 'PATCH') {
-      const body = JSON.parse(init.body); proxyWrites.push(body);
-      if (onProxyWrite) return onProxyWrite(body);
-      if (body.expected_revision !== value.external_proxy.revision) return response({ detail: 'external_proxy_revision_conflict' }, 409);
-      value.external_proxy = { revision: body.expected_revision + 1, record_conversations: body.record_conversations };
-      return response(value.external_proxy);
-    }
-    if (path === '/api/v2/settings/external-agent' && init.method === 'PATCH') {
-      const body = JSON.parse(init.body); writes.push(body);
-      if (onWrite) return onWrite(body);
-      if (body.expected_revision !== value.external_agent.revision) return response({ detail: 'external_agent_revision_conflict' }, 409);
-      const { expected_revision, ...fields } = body;
-      value.external_agent = { ...fields, revision: expected_revision + 1 };
-      return response(value.external_agent);
-    }
-    throw new Error('unexpected_synthetic_settings_request');
-  }));
-});
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
-async function page(projectId = 'alpha') {
-  const view = render(<SettingsPage key={projectId} projectId={projectId}/>);
-  await settle(); return view;
+let service, value;
+const fields = row => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'revision'));
+const writes = path => service.requests.filter(request => request.path.endsWith(path) && request.method !== 'GET');
+beforeAll(async () => { service = await realSettingsServer(); }, 180000);
+beforeEach(async () => { value = await service.reset(); });
+afterEach(async () => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); await service?.settle(); });
+afterAll(async () => { await service?.close(); });
+
+async function ready() {
+  await screen.findByRole('switch', { name: '外部 agent外发' });
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Claude Code启用' })).toBeEnabled());
 }
-function expand() { fireEvent.click(screen.getByRole('button', { name: '外部 agent', exact: true })); }
+async function page(projectId = 'alpha') {
+  const view = render(<SettingsPage key={projectId} projectId={projectId} initialSection="connect"/>);
+  await ready();
+  return view;
+}
+async function saved(path) {
+  await waitFor(() => expect(writes(path).at(-1)?.status).toBe(200));
+  await waitFor(() => expect(screen.getByRole('switch', { name: '外部 agent外发' })).toBeEnabled());
+}
+async function replaceProject(view) {
+  view.rerender(<SettingsPage key="beta" projectId="beta" initialSection="connect"/>);
+  await ready();
+}
 
 it('describes possible external retention without adding visible copy or changing the saved settings', async () => {
   await page();
+  const section = screen.getByRole('region', { name: '外部 agent', exact: true });
   const explanation = '外部 agent 可能保留交出的内容';
-  const section = screen.getByRole('button', { name: '外部 agent', exact: true }).closest('section');
-  expect(section).toHaveAttribute('title', explanation);
-  expect(screen.getByRole('region', { name: '外部 agent', exact: true })).toBe(section);
-  expect(section).toHaveAccessibleDescription(explanation);
   const descriptionId = section.getAttribute('aria-describedby');
   const description = document.getElementById(descriptionId);
+  expect(section).toHaveAccessibleDescription(explanation);
   expect(description).toHaveTextContent(explanation);
   expect(description).toHaveAttribute('hidden');
   expect(description).not.toBeVisible();
-  expect(writes).toEqual([]);
-  expand();
-  fireEvent.click(screen.getByRole('switch', { name: '外部 agent外发' })); await settle();
-  const { revision, ...fields } = defaults();
-  expect(writes).toEqual([{ ...fields, allow_remote: true, expected_revision: revision }]);
+  expect(writes('/external-agent')).toEqual([]);
+  fireEvent.click(screen.getByRole('switch', { name: '外部 agent外发' }));
+  await saved('/external-agent');
+  expect(writes('/external-agent').map(request => request.body)).toEqual([
+    { ...fields(value.external_agent), allow_remote: true, expected_revision: value.external_agent.revision },
+  ]);
   expect(screen.getByRole('switch', { name: '外部 agent外发' })).toHaveAttribute('aria-checked', 'true');
   expect(section).toHaveAccessibleDescription(explanation);
   expect(section).toHaveAttribute('aria-describedby', descriptionId);
   expect(description).not.toBeVisible();
 });
 
-it('renders independent external-agent preferences in the actual model group without installation or login claims', async () => {
+it('renders independent preferences in the connection group and reads actual client status', async () => {
   await page();
-  const row = screen.getByRole('button', { name: '外部 agent', exact: true });
-  expect(row).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.getByRole('button', { name: '接入选项' })).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByRole('switch', { name: '外部 agent外发' })).toHaveAttribute('aria-checked', 'false');
-  expand();
-  expect(row).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByRole('switch', { name: '带上画像' })).toHaveAttribute('aria-checked', 'true');
   expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(200);
+  const status = await service.read('settings/external-executor-plugins');
   for (const client of ['Claude Code', 'Codex']) {
-    expect(screen.getByRole('switch', { name: `${client}启用` })).toHaveAttribute('aria-checked', 'true');
-    const clientRow = screen.getByText(client).closest('.ui-row');
+    const plugin = status.plugins.find(row => row.display_name === client);
+    expect(screen.getByRole('switch', { name: client + '启用' })).toHaveAttribute('aria-checked', String(plugin.enabled));
+    const clientRow = screen.getByRole('article', { name: client + '接入' });
+    expect(clientRow).toBeInTheDocument();
     expect(within(clientRow).queryByText(/已安装|未安装|已登录/)).not.toBeInTheDocument();
   }
-  expect(writes).toEqual([]);
+  expect(writes('/external-agent')).toEqual([]);
 });
 
 it.each([
@@ -91,149 +73,172 @@ it.each([
   ['画像', '带上画像', { include_profile: false }],
   ['Claude Code', 'Claude Code启用', { clients: { claude: false, codex: true } }],
   ['Codex', 'Codex启用', { clients: { claude: true, codex: false } }],
-])('saves %s with the complete external settings and its own CAS revision', async (_, label, changes) => {
-  await page(); expand();
-  fireEvent.click(screen.getByRole('switch', { name: label })); await settle();
-  const { revision, ...fields } = defaults();
-  expect(writes).toEqual([{ ...fields, ...changes, expected_revision: revision }]);
-  expect(value.model.generation.revision).toBe(3); expect(value.privacy.revision).toBe(6);
+])('saves %s through its owner with the complete CAS payload', async (client, label, changes) => {
+  await page();
+  const plugins = await service.read('settings/external-executor-plugins');
+  fireEvent.click(screen.getByRole('switch', { name: label }));
+  const endpoint = changes.clients ? '/external-executor-plugins' : '/external-agent';
+  await saved(endpoint);
+  const expected = changes.clients ? {
+    expected_revision: plugins.revision, expected_client_settings_revision: plugins.client_settings_revision,
+    plugins: Object.fromEntries(plugins.plugins.map(plugin => [plugin.id, { enabled: plugin.display_name === client ? false : plugin.enabled }])),
+  } : { ...fields(value.external_agent), ...changes, expected_revision: value.external_agent.revision };
+  expect(writes(endpoint).map(request => request.body)).toEqual([expected]);
+  const current = await service.read('settings');
+  expect(current.model.generation.revision).toBe(value.model.generation.revision);
+  expect(current.privacy.revision).toBe(value.privacy.revision);
+  expect(current.external_agent).toMatchObject({ ...fields(value.external_agent), ...changes });
   expect(screen.getByRole('switch', { name: label })).toHaveAttribute('aria-checked', String(label === '外部 agent外发'));
 });
 
 it('saves a numeric daily limit while preserving both clients and authorization', async () => {
-  await page(); expand();
+  await page();
   fireEvent.change(screen.getByRole('spinbutton', { name: '每日上限' }), { target: { value: '321' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存', exact: true })); await settle();
-  const { revision, ...fields } = defaults();
-  expect(writes).toEqual([{ ...fields, daily_limit: 321, expected_revision: revision }]);
+  fireEvent.click(screen.getByRole('button', { name: '保存', exact: true }));
+  await saved('/external-agent');
+  expect(writes('/external-agent').map(request => request.body)).toEqual([
+    { ...fields(value.external_agent), daily_limit: 321, expected_revision: value.external_agent.revision },
+  ]);
   expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(321);
 });
 
 it('disables invalid daily limits without sending a replacement', async () => {
-  await page(); expand();
+  await page();
   for (const invalid of ['', '0', '-1', '1.5']) {
     fireEvent.change(screen.getByRole('spinbutton', { name: '每日上限' }), { target: { value: invalid } });
     expect(screen.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '保存', exact: true }));
   }
-  expect(writes).toEqual([]);
+  expect(writes('/external-agent')).toEqual([]);
 });
 
-it('shares the existing busy lock across settings controls until the real request resolves', async () => {
-  let finish;
-  onWrite = body => new Promise(resolve => { finish = () => {
-    const { expected_revision, ...fields } = body; value.external_agent = { ...fields, revision: expected_revision + 1 };
-    resolve(response(value.external_agent));
-  }; });
-  await page(); expand(); fireEvent.click(screen.getByRole('switch', { name: '带上画像' })); await settle();
-  for (const label of ['外部 agent外发', '带上画像', 'Claude Code启用', 'Codex启用', '生成外发']) expect(screen.getByRole('switch', { name: label })).toBeDisabled();
+it('shares the busy lock across controls until the real request resolves', async () => {
+  const pending = delayedRequest();
+  service.beforeRequest = request => request.path.endsWith('/external-agent') && request.method === 'PATCH' ? pending.promise : undefined;
+  await page();
+  fireEvent.click(screen.getByRole('switch', { name: '带上画像' }));
+  for (const label of ['外部 agent外发', '带上画像', 'Claude Code启用', 'Codex启用']) expect(screen.getByRole('switch', { name: label })).toBeDisabled();
   expect(screen.getByRole('spinbutton', { name: '每日上限' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('switch', { name: 'Codex启用' })); expect(writes).toHaveLength(1);
-  await act(async () => finish());
-  expect(screen.getByRole('switch', { name: '带上画像' })).not.toBeDisabled();
+  fireEvent.click(screen.getByRole('switch', { name: 'Codex启用' }));
+  await waitFor(() => expect(writes('/external-agent')).toHaveLength(1));
+  fireEvent.click(screen.getByRole('button', { name: '模型', exact: true }));
+  expect(screen.getByRole('switch', { name: '生成外发' })).toBeDisabled();
+  await act(async () => pending.release());
+  await waitFor(() => expect(writes('/external-agent')[0].status).toBe(200));
+  await waitFor(() => expect(screen.getByRole('switch', { name: '生成外发' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '连接', exact: true }));
+  await ready();
   expect(screen.getByRole('switch', { name: '带上画像' })).toHaveAttribute('aria-checked', 'false');
 });
 
-it('shows the original 409 feedback and reloads actual preferences before the next write', async () => {
-  await page(); expand();
-  value.external_agent = { ...defaults(), revision: 8, daily_limit: 432, clients: { claude: false, codex: true } };
-  fireEvent.click(screen.getByRole('switch', { name: '带上画像' })); await settle();
-  expect(screen.getByRole('alert')).toHaveTextContent('设置已变化 · 刷新');
-  expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(432);
+it('reloads actual preferences after a 409 before the next write', async () => {
+  await page();
+  const changed = await service.write('settings/external-agent', { ...fields(value.external_agent), daily_limit: 432,
+    clients: { claude: false, codex: true }, expected_revision: value.external_agent.revision });
+  fireEvent.click(screen.getByRole('switch', { name: '带上画像' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('设置已变化 · 刷新');
+  await waitFor(() => expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(432));
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Codex启用' })).toBeEnabled());
   expect(screen.getByRole('switch', { name: 'Claude Code启用' })).toHaveAttribute('aria-checked', 'false');
-  fireEvent.click(screen.getByRole('switch', { name: 'Codex启用' })); await settle();
-  expect(writes[1]).toMatchObject({ expected_revision: 8, daily_limit: 432, clients: { claude: false, codex: false } });
+  fireEvent.click(screen.getByRole('switch', { name: 'Codex启用' }));
+  await saved('/external-executor-plugins');
+  expect(writes('/external-executor-plugins')[0].body.expected_client_settings_revision).toBe(changed.revision);
+  expect((await service.read('settings')).external_agent).toMatchObject({ daily_limit: 432, clients: { claude: false, codex: false } });
 });
 
-it('ignores a late settings read after the routed project instance is replaced', async () => {
-  let finish;
-  const old = copy(value);
-  onRead = () => new Promise(resolve => { finish = () => resolve(response(old)); });
+it('ignores a late settings read after the routed project is replaced', async () => {
+  const pending = delayedRequest();
+  let held = false;
+  service.afterResponse = request => {
+    if (!held && request.path === '/api/v2/settings') { held = true; return pending.promise; }
+  };
+  const view = render(<SettingsPage key="alpha" projectId="alpha" initialSection="connect"/>);
+  await waitFor(() => expect(held).toBe(true));
+  await service.write('settings/external-agent', { ...fields(value.external_agent), daily_limit: 987, expected_revision: value.external_agent.revision });
+  await replaceProject(view);
+  expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(987);
+  await act(async () => pending.release());
+  expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(987);
+  expect(writes('/external-agent')).toEqual([]);
+});
+
+it('does not refresh or report a late failed write into the next project', async () => {
+  const pending = delayedRequest();
+  service.beforeRequest = request => request.path.endsWith('/external-agent') && request.method === 'PATCH' ? pending.promise : undefined;
   const view = await page();
-  value.external_agent = { ...defaults(), revision: 12, daily_limit: 987 };
-  onRead = null;
-  view.rerender(<SettingsPage key="beta" projectId="beta"/>); await settle(); expand();
-  expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(987);
-  await act(async () => finish());
-  expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(987);
-  expect(writes).toEqual([]);
-});
-
-it('does not refresh or report a late failed write into the next routed project instance', async () => {
-  let finish;
-  onWrite = () => new Promise(resolve => { finish = () => resolve(response({ detail: 'revision_conflict' }, 409)); });
-  const view = await page(); expand(); fireEvent.click(screen.getByRole('switch', { name: '带上画像' })); await settle();
-  value.external_agent = { ...defaults(), revision: 12, daily_limit: 987 };
-  view.rerender(<SettingsPage key="beta" projectId="beta"/>); await settle(); expand();
-  const reads = fetch.mock.calls.filter(([url]) => String(url).endsWith('/api/v2/settings')).length;
-  await act(async () => finish());
+  fireEvent.click(screen.getByRole('switch', { name: '带上画像' }));
+  await waitFor(() => expect(writes('/external-agent')).toHaveLength(1));
+  await service.write('settings/external-agent', { ...fields(value.external_agent), daily_limit: 987, expected_revision: value.external_agent.revision });
+  await replaceProject(view);
+  const reads = service.requests.filter(request => request.path === '/api/v2/settings').length;
+  await act(async () => pending.release());
+  await waitFor(() => expect(writes('/external-agent')[0].status).toBe(409));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('spinbutton', { name: '每日上限' })).toHaveValue(987);
-  expect(screen.getByRole('switch', { name: '带上画像' })).not.toBeDisabled();
-  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/api/v2/settings'))).toHaveLength(reads);
+  expect(screen.getByRole('switch', { name: '带上画像' })).toBeEnabled();
+  expect(service.requests.filter(request => request.path === '/api/v2/settings')).toHaveLength(reads);
 });
 
-it('expands the mono proxy root with two default-off recording switches', async () => {
-  await page(); expand();
-  expect(screen.queryByRole('switch', { name: 'Claude Code记录对话' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '代理接入', exact: true }));
-  const address = screen.getByText(`${globalThis.location.origin}/api/v2/external-agent/proxy`);
-  expect(address).toHaveClass('ui-row-meta');
-  expect(address).toHaveAccessibleDescription(/claude\/v1\/messages/);
-  for (const client of ['Claude Code', 'Codex']) expect(screen.getByRole('switch', { name: `${client}记录对话` })).toHaveAttribute('aria-checked', 'false');
-  expect(proxyWrites).toEqual([]);
+it('opens client-specific proxy addresses with two default-off recording switches', async () => {
+  await page();
+  const trigger = screen.getByRole('button', { name: /代理接入/ });
+  const section = trigger.closest('section');
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  for (const client of ['Claude Code', 'Codex']) expect(within(section).getByRole('switch', { name: client + '记录对话' })).toHaveAttribute('aria-checked', 'false');
+  await screen.findByRole('button', { name: '复制Claude Code代理地址' });
+  expect(section).toHaveTextContent(service.origin + '/api/v2/external-agent/proxy/claude');
+  expect(section).toHaveTextContent(service.origin + '/api/v2/external-agent/proxy/codex/v1');
+  expect(writes('/external-proxy')).toEqual([]);
 });
 
 it.each([
-  { mode: 'production', dev: false, origin: 'https://memory.example.test:8443', expected: 'https://memory.example.test:8443' },
-  { mode: 'development', dev: true, origin: 'http://localhost:4173', backend: 'http://127.0.0.1:9107', expected: 'http://127.0.0.1:9107' },
-  { mode: 'electron', dev: true, origin: 'null', backend: 'http://127.0.0.1:9107', electron: 'http://127.0.0.1:9312', expected: 'http://127.0.0.1:9312' },
-])('shows the actual absolute proxy address for $mode', async ({ dev, origin, backend, electron, expected }) => {
+  ['production', false, 'https://memory.example.test:8443'],
+  ['development', true, 'http://localhost:4173'],
+  ['electron', true, 'null'],
+])('uses the actual connection response for proxy addresses in %s', async (_, dev, origin) => {
   vi.stubEnv('DEV', dev);
-  vi.stubGlobal('location', { origin, href: origin === 'null' ? 'file:///app/index.html' : `${origin}/` });
-  const configuredBackend = backend && (typeof __BACKEND_PROXY_ORIGIN__ === 'undefined' ? backend : __BACKEND_PROXY_ORIGIN__);
-  if (backend) vi.stubGlobal('__BACKEND_PROXY_ORIGIN__', configuredBackend);
-  if (electron) vi.stubGlobal('electronAPI', { backendBaseUrl: electron });
-  await page(); expand();
-  const expectedOrigin = dev && !electron ? configuredBackend : expected;
-  const address = screen.getByText(`${expectedOrigin}/api/v2/external-agent/proxy`);
-  expect(address).toHaveClass('ui-row-meta');
-  expect(address).toHaveAttribute('title', `${expectedOrigin}/api/v2/external-agent/proxy/claude/v1/messages · ${expectedOrigin}/api/v2/external-agent/proxy/codex/v1/responses`);
-  expect(address).toHaveAccessibleDescription(address.getAttribute('title'));
-  expect(proxyWrites).toEqual([]);
-  expect(writes).toEqual([]);
+  vi.stubGlobal('location', { origin, href: origin === 'null' ? 'file:///app/index.html' : origin + '/' });
+  await page();
+  await screen.findByRole('button', { name: '复制Claude Code代理地址' });
+  expect(screen.getByText(service.origin + '/api/v2/external-agent/proxy/claude').parentElement).toHaveClass('external-agent-proxy-base');
+  expect(writes('/external-proxy')).toEqual([]);
+  expect(writes('/external-agent')).toEqual([]);
 });
 
-it.each(['Claude Code', 'Codex'])('saves %s recording using separate revision without changing external authorization', async client => {
-  await page(); expand(); fireEvent.click(screen.getByRole('button', { name: '代理接入', exact: true }));
-  fireEvent.click(screen.getByRole('switch', { name: `${client}记录对话` })); await settle();
-  expect(proxyWrites).toEqual([{ expected_revision: 4, record_conversations: { claude: client === 'Claude Code', codex: client === 'Codex' } }]);
-  expect(writes).toEqual([]); expect(value.external_agent).toEqual(defaults());
-  expect(screen.getByRole('switch', { name: `${client}记录对话` })).toHaveAttribute('aria-checked', 'true');
+it.each(['Claude Code', 'Codex'])('saves %s recording with its separate revision and authorization', async client => {
+  await page();
+  fireEvent.click(screen.getByRole('switch', { name: client + '记录对话' }));
+  await saved('/external-proxy');
+  expect(writes('/external-proxy').map(request => request.body)).toEqual([{ expected_revision: value.external_proxy.revision,
+    record_conversations: { claude: client === 'Claude Code', codex: client === 'Codex' } }]);
+  expect(writes('/external-agent')).toEqual([]);
+  expect((await service.read('settings')).external_agent).toEqual(value.external_agent);
+  expect(screen.getByRole('switch', { name: client + '记录对话' })).toHaveAttribute('aria-checked', 'true');
 });
 
 it('reloads recording CAS conflicts and uses the current proxy revision', async () => {
-  await page(); expand(); fireEvent.click(screen.getByRole('button', { name: '代理接入', exact: true }));
-  value.external_proxy = { revision: 5, record_conversations: { claude: true, codex: false } };
-  fireEvent.click(screen.getByRole('switch', { name: 'Codex记录对话' })); await settle();
-  expect(screen.getByRole('alert')).toHaveTextContent('设置已变化 · 刷新');
-  expect(screen.getByRole('switch', { name: 'Claude Code记录对话' })).toHaveAttribute('aria-checked', 'true');
-  fireEvent.click(screen.getByRole('switch', { name: 'Codex记录对话' })); await settle();
-  expect(proxyWrites[1]).toEqual({ expected_revision: 5, record_conversations: { claude: true, codex: true } });
+  await page();
+  const changed = await service.write('settings/external-proxy', { record_conversations: { claude: true, codex: false }, expected_revision: value.external_proxy.revision });
+  fireEvent.click(screen.getByRole('switch', { name: 'Codex记录对话' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('设置已变化 · 刷新');
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Claude Code记录对话' })).toHaveAttribute('aria-checked', 'true'));
+  fireEvent.click(screen.getByRole('switch', { name: 'Codex记录对话' }));
+  await saved('/external-proxy');
+  expect(writes('/external-proxy')[1].body).toEqual({ expected_revision: changed.revision, record_conversations: { claude: true, codex: true } });
 });
 
-it('shares the settings busy lock and rejects a late proxy error after project replacement', async () => {
-  let finish;
-  onProxyWrite = () => new Promise(resolve => { finish = () => resolve(response({ detail: 'revision_conflict' }, 409)); });
-  const view = await page(); expand(); fireEvent.click(screen.getByRole('button', { name: '代理接入', exact: true }));
-  fireEvent.click(screen.getByRole('switch', { name: 'Codex记录对话' })); await settle();
+it('shares the busy lock and rejects a late proxy error after project replacement', async () => {
+  const pending = delayedRequest();
+  service.beforeRequest = request => request.path.endsWith('/external-proxy') && request.method === 'PATCH' ? pending.promise : undefined;
+  const view = await page();
+  fireEvent.click(screen.getByRole('switch', { name: 'Codex记录对话' }));
   expect(screen.getByRole('switch', { name: 'Claude Code记录对话' })).toBeDisabled();
   expect(screen.getByRole('switch', { name: '外部 agent外发' })).toBeDisabled();
-  value.external_proxy = { revision: 9, record_conversations: { claude: true, codex: false } };
-  view.rerender(<SettingsPage key="beta" projectId="beta"/>); await settle(); expand();
-  fireEvent.click(screen.getByRole('button', { name: '代理接入', exact: true }));
-  await act(async () => finish());
+  await service.write('settings/external-proxy', { record_conversations: { claude: true, codex: false }, expected_revision: value.external_proxy.revision });
+  await replaceProject(view);
+  await act(async () => pending.release());
+  await waitFor(() => expect(writes('/external-proxy')[0].status).toBe(409));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.getByRole('switch', { name: 'Claude Code记录对话' })).toHaveAttribute('aria-checked', 'true');
-  expect(screen.getByRole('switch', { name: 'Codex记录对话' })).not.toBeDisabled();
+  expect(screen.getByRole('switch', { name: 'Codex记录对话' })).toBeEnabled();
 });

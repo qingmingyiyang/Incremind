@@ -77,7 +77,7 @@ def test_openai_compatible_provider_requests_json_without_payload_secret(monkeyp
     assert provider.provider_name == "deepseek"
     assert post.url == "https://api.deepseek.com/chat/completions"
     assert post.headers["Authorization"] == "Bearer local-test-key"
-    assert post.payload["model"] == "deepseek-chat"
+    assert post.payload["model"] == "deepseek-flash"
     assert post.payload["response_format"] == {"type": "json_object"}
     assert isinstance(user_message, Mapping)
     assert "local-test-key" not in str(user_message["content"])

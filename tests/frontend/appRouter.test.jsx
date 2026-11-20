@@ -1,213 +1,250 @@
-import { readFileSync } from "node:fs";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-vi.mock("@src/features/workbench/Workbench", () => ({ default: (props) => <div data-testid="page">Workbench:{props.projectId}:{props.turnId}:{props.threadId}</div> }));
-vi.mock("@src/features/settings/SettingsPage", () => ({ default: props => <div data-testid="page">SettingsPage:{props.projectId}:{props.initialSection}:{props.expandProject}</div> }));
-vi.mock("@src/features/library/Library", () => ({ default: props => <div data-testid="page">Library:{props.projectId}:{props.documentId}:{props.initialLayer}</div> }));
-vi.mock("@src/features/companion/CompanionPage", () => ({ CompanionPage: props => <div data-testid="page">CompanionPage:{props.projectId}</div> }));
-vi.mock("@src/features/rebuild/DesktopPet", () => ({ DesktopPet: (props) => <div data-testid="page">DesktopPet:{props.projectId || ""}{props.taskRef || ""}{props.turnId || ""}</div> }));
-vi.mock("@src/shared/api/workspaceApi", () => ({ workspaceApi: { list: vi.fn(async () => ({ items: [{ id: "item-1", status: "failed" }] })), retry: vi.fn(async () => ({ status: "staged" })) } }));
-import { workspaceApi } from "@src/shared/api/workspaceApi";
-import { AppRouter } from "@src/AppRouter";
-const projects = [{ id: "alpha", name: "甲" }, { id: "beta", name: "乙" }];
-let jobs;
-beforeEach(() => {
-  localStorage.clear(); localStorage.setItem("chriptmas-os-developer-mode", "true"); jobs = [];
-  window.history.replaceState(null, "", "/#view=workbench&project_id=alpha");
-  vi.stubGlobal("fetch", vi.fn(async (url) => ({ ok: true, json: async () => String(url).includes("/api/v2/projects") ? { items: projects } : { items: jobs } })));
+import { readFileSync } from 'node:fs';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { AppRouter, jobPollDelay, readRoute } from '@src/AppRouter';
+import { forgetDeviceCredential } from '@src/shared/api/deviceTransport';
+import { delayedRequest } from './integration-settings/realSettingsServer';
+import { realAppServer, saturateOwnedServer } from './integration-app/appFixture';
+
+let fixture, project, remembered, releasePressure;
+const parameters = () => new URLSearchParams(window.location.hash.slice(1));
+const elapsed = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+function navigate(hash) {
+ act(() => { window.history.replaceState(null, '', hash); window.dispatchEvent(new Event('hashchange')); });
+}
+async function pageReady(view) {
+ if (view === 'workbench') await screen.findByRole('textbox', { name: '输入' });
+ else if (view === 'library') await screen.findByText('生效', { exact: true });
+ else if (view === 'settings') await waitFor(() => expect(document.querySelector('.settings-page')).toBeInTheDocument());
+ else await screen.findByRole('navigation', { name: '伙伴模式' });
+}
+async function openTray() {
+ const trigger = screen.getByRole('button', { name: '进度', exact: true });
+ if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
+ return screen.getByRole('region', { name: '进度列表', exact: true });
+}
+async function jobRow(id) {
+ const job = (await fixture.read('jobs?project_id=default')).items.find(row => row.id === id);
+ expect(job).toBeDefined();
+ const tray = await openTray();
+ return within((await within(tray).findByRole('button', { name: job.title, exact: true })).closest('.ui-tray-row'));
+}
+async function createTurn(intent, text) {
+ const response = await fetch('/api/v2/workbench/turns', { method: 'POST',
+  headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+  body: JSON.stringify({ project_id: 'default', intent, text: '#日常 ' + text }) });
+ const value = await response.json();
+ const code = typeof value.detail === 'string' && /^[a-z0-9_]+$/i.test(value.detail) ? value.detail : 'details_unavailable';
+ expect(response.ok, 'turn_http_' + response.status + '_' + code).toBe(true); const turn = value.turn;
+ expect(turn.id).toBeTruthy(); expect(turn.thread_id).toBeTruthy(); return turn;
+}
+beforeAll(async () => {
+ fixture = await realAppServer({ dataset: 'routing' });
+ project = (await fixture.read('projects')).items.find(row => row.id === fixture.samples.private_project_id);
+ remembered = await createTurn('remember', '路由验收原件，只保存隔离样例。');
+}, 180000);
+beforeEach(() => { localStorage.clear(); forgetDeviceCredential(); navigate('/#view=workbench&project_id=default'); fixture.requests.length = 0; });
+afterEach(async () => {
+ await releasePressure?.(); releasePressure = undefined;
+ cleanup(); await fixture?.settle(); globalThis.jsdom.reconfigure({ url: 'http://localhost/' }); navigate('/');
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.history.replaceState(null, "", "/"); });
-function navigate(hash) { act(() => { window.history.replaceState(null, "", hash); window.dispatchEvent(new Event("hashchange")); }); }
-it('retries a failed backup through the original tray', async () => {
-  jobs = [{ id: 'snap-failed', title: '备份失败', state: 'failed', target: { type: 'backup', id: 'snap-failed' } }];
-  render(<AppRouter/>); await act(async () => {});
-  fireEvent.click(screen.getByRole('button', { name: /进度/ }));
-  fireEvent.click(screen.getByRole('button', { name: '重试' })); await act(async () => {});
-  expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/v2/jobs/snap-failed/retry'), expect.objectContaining({ method: 'POST' }));
-});
+afterAll(async () => { await fixture?.close(); }, 30000);
+
 const routes = [
- ["workbench", "Workbench"],
- ["home", "Workbench"],
- ["workspace", "Workbench"],
- ["library", "Library"],
- ["settings", "SettingsPage"],
- ["companion", "CompanionPage"],
- ["recognition", "Library"],
- ["rebuild-library-overview", "Library"],
- ["rebuild-library-tag-filter", "Workbench"],
- ["rebuild-whitebox-export", "Workbench"],
- ["rebuild-four-layer-memory", "Workbench"],
- ["rebuild-media-workflow", "Workbench"],
- ["rebuild-settings", "SettingsPage"],
- ["rebuild-model-selection", "SettingsPage"],
- ["rebuild-agent-organization", "Workbench"],
- ["rebuild-companion", "CompanionPage"],
- ["rebuild-developer-studio", "Workbench"],
- ["rebuild-video-detail", "Library"],
- ["rebuild-video-workflow", "Library"],
- ["rebuild-project-skill-overview", "Workbench"],
- ["rebuild-project-brain", "Library"],
- ["rebuild-local-vault", "Workbench"],
- ["rebuild-provider-checkup", "Workbench"],
- ["rebuild-self-use-alpha", "Workbench"],
- ["rebuild-self-use-alpha-readiness", "Workbench"],
- ["rebuild-task-center", "Workbench"],
- ["rebuild-world-intelligence", "Workbench"],
- ["rebuild-task-detail", "Workbench"],
- ["legacy-intake", "Workbench"],
- ["rebuild-contract", "Workbench"],
- ["rebuild-workbench-intake", "Workbench"],
+ ['workbench', 'workbench'], ['home', 'workbench'], ['workspace', 'workbench'], ['library', 'library'],
+ ['settings', 'settings'], ['companion', 'companion'], ['recognition', 'library'],
+ ['rebuild-library-overview', 'library'], ['rebuild-library-tag-filter', 'workbench'],
+ ['rebuild-whitebox-export', 'workbench'], ['rebuild-four-layer-memory', 'workbench'],
+ ['rebuild-media-workflow', 'workbench'], ['rebuild-settings', 'settings'], ['rebuild-model-selection', 'settings'],
+ ['rebuild-agent-organization', 'workbench'], ['rebuild-companion', 'companion'],
+ ['rebuild-developer-studio', 'workbench'], ['rebuild-video-detail', 'library'], ['rebuild-video-workflow', 'library'],
+ ['rebuild-project-skill-overview', 'workbench'], ['rebuild-project-brain', 'library'],
+ ['rebuild-local-vault', 'workbench'], ['rebuild-provider-checkup', 'workbench'],
+ ['rebuild-self-use-alpha', 'workbench'], ['rebuild-self-use-alpha-readiness', 'workbench'],
+ ['rebuild-task-center', 'workbench'], ['rebuild-world-intelligence', 'workbench'],
+ ['rebuild-task-detail', 'workbench'], ['legacy-intake', 'workbench'], ['rebuild-contract', 'workbench'],
+ ['rebuild-workbench-intake', 'workbench'],
 ];
-it.each(routes)("renders %s through exactly one real shared Shell", async (view, page) => {
- navigate(`#view=${view}&project_id=alpha`); render(<AppRouter />); await act(async () => {});
- expect((await screen.findByTestId("page")).textContent.split(':')[0]).toBe(page);
- expect(document.querySelectorAll(".ui-shell")).toHaveLength(1);
- expect(screen.getAllByRole("navigation", { name: "主导航" })).toHaveLength(1);
- expect(within(screen.getByRole("navigation", { name: "主导航" })).getAllByRole("button")).toHaveLength(3);
- expect(document.querySelector(".rebuild-home-shell")).toBeNull();
+it.each(routes)('normalizes the actual %s route to %s', (view, expected) => {
+ navigate('#view=' + view + '&project_id=' + project.id); const route = readRoute();
+ expect(route.view).toBe(expected); expect(route.projectId).toBe(project.id); expect(route.scopeKind).toBe('personal');
+ expect(parameters().get('view')).toBe(expected); expect(parameters().get('project_id')).toBe(project.id);
+ if (view === 'rebuild-model-selection') expect(parameters().get('section')).toBe('model');
 });
-it("defaults to workbench and restores project before rendering hash-reading pages", async () => {
- localStorage.setItem("chriptmas-v2-project-id", "beta"); navigate("/"); render(<AppRouter />); await act(async () => {});
- expect(await screen.findByTestId("page")).toHaveTextContent("Workbench");
- expect(new URLSearchParams(window.location.hash.slice(1)).get("project_id")).toBe("beta");
+it.each(['workbench', 'library', 'settings', 'companion'])('renders the actual %s page through exactly one shared Shell', async view => {
+ navigate('#view=' + view + '&project_id=' + project.id); render(<AppRouter/>); await pageReady(view);
+ expect(document.querySelectorAll('.ui-shell')).toHaveLength(1);
+ expect(screen.getAllByRole('navigation', { name: '主导航' })).toHaveLength(1);
+ expect(within(screen.getByRole('navigation', { name: '主导航' })).getAllByRole('button')).toHaveLength(3);
+ expect(document.querySelector('.rebuild-home-shell')).toBeNull();
+ expect(document.querySelector('.app-router-page')).toHaveAttribute('data-page-view', view);
 });
-it("switches projects preserving page options and removing old object targets", async () => {
- navigate("#view=settings&project_id=alpha&task=privacy&filter=pending&item_id=old&task_ref=task:old&turn_id=old&intent=review"); render(<AppRouter />); await act(async () => {});
- fireEvent.click(await screen.findByRole("button", { name: "切换项目" }));
- fireEvent.click(await screen.findByRole("option", { name: "乙" }));
- const params = new URLSearchParams(window.location.hash.slice(1));
- expect(params.get("project_id")).toBe("beta"); expect(params.get("task")).toBe("privacy"); expect(params.get("filter")).toBe("pending"); expect(params.get("intent")).toBe("review");
- for (const key of ["item_id", "task_ref", "turn_id"]) expect(params.has(key)).toBe(false);
- expect(localStorage.getItem("chriptmas-v2-project-id")).toBe("beta");
+it('retries a real failed backup through the original tray', async () => {
+ render(<AppRouter/>); await pageReady('workbench');
+ const row = await jobRow(fixture.samples.backup_job_id); fireEvent.click(row.getByRole('button', { name: '重试', exact: true }));
+ await waitFor(() => expect(fixture.requests.find(row => row.path === '/api/v2/jobs/' + fixture.samples.backup_job_id + '/retry')?.status).toBe(200));
+ expect(fixture.requests.filter(row => row.path === '/api/v2/jobs/' + fixture.samples.backup_job_id + '/retry')).toHaveLength(1);
+ expect((await fixture.read('jobs?project_id=default')).items.some(row => row.id === fixture.samples.backup_job_id)).toBe(false);
 });
-it("renders with inaccessible localStorage", async () => {
- const getter = vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
- render(<AppRouter />); await act(async () => {}); expect(await screen.findByTestId("page")).toHaveTextContent("Workbench"); getter.mockRestore();
+it('defaults to workbench and restores the project before rendering the actual page', async () => {
+ localStorage.setItem('chriptmas-v2-project-id', project.id); navigate('/'); render(<AppRouter/>); await pageReady('workbench');
+ expect(parameters().get('project_id')).toBe(project.id);
+ await waitFor(() => expect(screen.getByRole('button', { name: '切换项目' })).toHaveTextContent(project.name));
 });
-it("opens intake and do receipts in their threads and old documents in the library", async () => {
- jobs = [{ id: "i", title: "旧材料", state: "failed", target: { type: "document", id: "doc-1" } }, { id: "t", title: "干活", state: "pending", target: { type: "turn", id: "task-turn", thread_id: "task-thread", turn_id: "task-turn" } }, { id: "u", title: "记住", state: "processing", target: { type: "turn", id: "turn-1", thread_id: "thread-1", turn_id: "turn-1" } }];
- render(<AppRouter />); await act(async () => {}); fireEvent.click(screen.getByRole("button", { name: "进度" }));
- fireEvent.click(await screen.findByRole("button", { name: "旧材料" }));
- expect(new URLSearchParams(window.location.hash.slice(1)).get("view")).toBe("library");
- expect(new URLSearchParams(window.location.hash.slice(1)).get("document_id")).toBe("doc-1");
- expect(await screen.findByTestId('page')).toHaveTextContent('Library:alpha:doc-1:note');
- fireEvent.click(screen.getByRole("button", { name: "进度" }));
- fireEvent.click(screen.getByRole("button", { name: "干活" }));
- expect(new URLSearchParams(window.location.hash.slice(1)).get("view")).toBe("workbench");
- expect(new URLSearchParams(window.location.hash.slice(1)).get("turn_id")).toBe("task-turn");
- expect(new URLSearchParams(window.location.hash.slice(1)).get("thread_id")).toBe("task-thread");
- fireEvent.click(screen.getByRole("button", { name: "进度" }));
- fireEvent.click(screen.getByRole("button", { name: "记住" }));
- expect(new URLSearchParams(window.location.hash.slice(1)).get("turn_id")).toBe("turn-1");
- expect(new URLSearchParams(window.location.hash.slice(1)).get("thread_id")).toBe("thread-1");
- expect(new URLSearchParams(window.location.hash.slice(1)).get("view")).toBe("workbench");
+it('switches projects preserving page options and removing old object targets', async () => {
+ navigate('#view=settings&project_id=default&task=privacy&filter=pending&item_id=old&task_ref=task:old&turn_id=old&intent=review');
+ render(<AppRouter/>); await pageReady('settings'); fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
+ fireEvent.click(await screen.findByRole('option', { name: project.name, exact: true }));
+ expect(parameters().get('project_id')).toBe(project.id); expect(parameters().get('task')).toBe('privacy');
+ expect(parameters().get('filter')).toBe('pending'); expect(parameters().get('intent')).toBe('review');
+ for (const key of ['item_id', 'task_ref', 'turn_id']) expect(parameters().has(key)).toBe(false);
+ expect(localStorage.getItem('chriptmas-v2-project-id')).toBe(project.id);
 });
-
-it("polls processing jobs at 1.5 seconds and settled jobs at 15 seconds", async () => {
- vi.useFakeTimers(); jobs = [{ id: "i", state: "processing", title: "进行中" }]; render(<AppRouter />); await act(async () => {}); await act(async () => {});
- const calls = () => fetch.mock.calls.filter(([url]) => String(url).includes("/api/v2/jobs")).length;
- expect(calls()).toBe(1);
- await act(async () => { await vi.advanceTimersByTimeAsync(1499); }); expect(calls()).toBe(1);
- jobs = []; await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(calls()).toBe(2);
- await act(async () => { await vi.advanceTimersByTimeAsync(14999); }); expect(calls()).toBe(2);
- await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(calls()).toBe(3);
+it('renders the actual router with native inaccessible localStorage', async () => {
+ globalThis.jsdom.reconfigure({ url: 'about:/owned#view=workbench&project_id=default' });
+ expect(() => window.localStorage.getItem('owned')).toThrow();
+ expect(readRoute()).toEqual({ hash: '#view=workbench&project_id=default', view: 'workbench', projectId: 'default', scopeKind: 'personal' });
+ render(<AppRouter/>); await pageReady('workbench');
+ expect(document.querySelectorAll('.ui-shell')).toHaveLength(1);
 });
-it("aborts old project requests and ignores late results", async () => {
- let completeAlpha; let alphaSignal;
- fetch.mockImplementation((url, options) => String(url).includes("/projects") ? Promise.resolve({ ok: true, json: async () => ({ items: projects }) })
-   : String(url).includes("project_id=alpha") ? new Promise(resolve => { alphaSignal = options.signal; completeAlpha = resolve; })
-   : Promise.resolve({ ok: true, json: async () => ({ items: [{ id: "b", title: "乙材料", state: "pending" }] }) }));
- render(<AppRouter />); await act(async () => {}); fireEvent.click(screen.getByRole("button", { name: "进度" })); navigate("#view=workbench&project_id=beta");
- expect(await screen.findByRole("button", { name: "乙材料" })).toBeInTheDocument(); expect(alphaSignal.aborted).toBe(true);
- await act(async () => { completeAlpha({ ok: true, json: async () => ({ items: [{ id: "a", title: "旧材料", state: "failed" }] }) }); });
- expect(screen.queryByRole("button", { name: "旧材料" })).not.toBeInTheDocument();
+it('opens the actual pending document and remember receipt at their exact addresses', async () => {
+ const jobs = (await fixture.read('jobs?project_id=default')).items;
+ const document = jobs.find(row => row.target?.type === 'document' && row.target.id === fixture.samples.document_id);
+ const turn = jobs.find(row => row.target?.type === 'turn' && row.target.id === remembered.id);
+ expect(document).toBeDefined(); expect(turn).toBeDefined(); render(<AppRouter/>); await pageReady('workbench');
+ fireEvent.click((await jobRow(document.id)).getByRole('button', { name: document.title, exact: true }));
+ await waitFor(() => expect(parameters().get('document_id')).toBe(fixture.samples.document_id));
+ expect(parameters().get('view')).toBe('library'); expect(parameters().get('layer')).toBe('note');
+ fireEvent.click((await jobRow(turn.id)).getByRole('button', { name: turn.title, exact: true }));
+ await waitFor(() => expect(parameters().get('turn_id')).toBe(remembered.id));
+ expect(parameters().get('view')).toBe('workbench'); expect(parameters().get('thread_id')).toBe(remembered.thread_id);
 });
-it.each(["failed", "ready"])("opens %s intake using only its supported retry action", async status => {
- workspaceApi.retry.mockClear(); workspaceApi.list.mockResolvedValue({ items: [{ id: "item-1", status }] });
- jobs = [{ id: "i", state: "failed", title: "材料", target: { type: "item", id: "item-1" } }];
- render(<AppRouter />); await act(async () => {}); fireEvent.click(screen.getByRole("button", { name: "进度" })); fireEvent.click(await screen.findByRole("button", { name: "重试" }));
- await act(async () => {});
- if (status === "failed") expect(workspaceApi.retry).toHaveBeenCalledWith("alpha", "item-1"); else expect(workspaceApi.retry).not.toHaveBeenCalled();
- expect(new URLSearchParams(window.location.hash.slice(1)).get("view")).toBe("library");
- expect(new URLSearchParams(window.location.hash.slice(1)).get("layer")).toBe("note");
-});
-it("retries a v2 turn and opens its exact workbench thread", async () => {
- jobs = [{ id: 'turn-job', title: '材料', state: 'failed', target: { type: 'turn', id: 'turn-1' } }];
- fetch.mockImplementation(async (url) => ({ ok: true, json: async () => String(url).includes('/retry') ? { id: 'turn-1', thread_id: 'thread-1' } : String(url).includes('/projects') ? { items: projects } : { items: jobs } }));
- render(<AppRouter/>); await act(async () => {}); fireEvent.click(screen.getByRole('button', { name: '进度' })); fireEvent.click(await screen.findByRole('button', { name: '重试' })); await act(async () => {});
- const retry = fetch.mock.calls.find(([url]) => String(url).includes('/api/v2/workbench/turns/turn-1/retry'));
- expect(JSON.parse(retry[1].body)).toEqual({ project_id: 'alpha' });
- const params = new URLSearchParams(window.location.hash.slice(1)); expect(params.get('view')).toBe('workbench'); expect(params.get('thread_id')).toBe('thread-1'); expect(params.get('turn_id')).toBe('turn-1');
-});
-it("opens retired global review in the selected project's library", async () => {
- localStorage.setItem("chriptmas-v2-project-id", "alpha"); navigate("#view=rebuild-library-overview&filter=pending_memory"); render(<AppRouter />); await act(async () => {});
- expect(new URLSearchParams(window.location.hash.slice(1)).get("project_id")).toBe("alpha");
- expect(await screen.findByTestId("page")).toHaveTextContent("Library:alpha");
- expect(screen.queryByRole("option", { name: "全部项目" })).not.toBeInTheDocument();
- fireEvent.click(screen.getByRole("button", { name: "切换项目" })); fireEvent.click(await screen.findByRole("option", { name: "乙" }));
- expect(new URLSearchParams(window.location.hash.slice(1)).get("project_id")).toBe("beta");
-});
-it("preserves failure status when the intake retry request fails", async () => {
- workspaceApi.list.mockResolvedValue({ items: [{ id: "item-1", status: "failed" }] }); workspaceApi.retry.mockRejectedValueOnce(new Error("offline"));
- jobs = [{ id: "i", state: "failed", title: "材料", target: { type: "item", id: "item-1" } }];
- render(<AppRouter />); await act(async () => {}); fireEvent.click(screen.getByRole("button", { name: "进度" })); fireEvent.click(await screen.findByRole("button", { name: "重试" }));
- expect(await screen.findByRole("button", { name: "重试未完成 · 刷新" })).toBeInTheDocument();
- expect(new URLSearchParams(window.location.hash.slice(1)).get("view")).toBe("workbench");
-});
-
-it("opens retired developer entries in the workbench", async () => {
- localStorage.setItem("chriptmas-os-developer-mode", "false"); navigate("#view=rebuild-contract&project_id=alpha"); render(<AppRouter />); await act(async () => {});
- expect(await screen.findByTestId("page")).toHaveTextContent("Workbench:alpha");
- expect(screen.queryByLabelText("开发者模式未开启")).not.toBeInTheDocument();
-});
-
-it("uses the configured base for avatar assets and only tokens in router styles", async () => {
- render(<AppRouter />); await act(async () => {});
- expect(screen.getByRole("button", { name: "伙伴", exact: true }).querySelector("img").getAttribute("src")).toBe(`${import.meta.env.BASE_URL}mascots/bear-head-ready.webp`);
- const css = readFileSync("src/AppRouter.css", "utf8");
- expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i); expect(css).not.toContain('[data-theme="dark"]');
-});
-
-it("opens retired companion panels in the four-mode companion", async () => {
-  navigate("#view=rebuild-companion&project_id=alpha&panel=character");
-  render(<AppRouter/>);
-  expect(await screen.findByTestId("page")).toHaveTextContent("CompanionPage:alpha");
-});
-
-it("backs off failed jobs to 30 seconds and resets after recovery", async () => {
- vi.useFakeTimers(); let failed = true; const times = [];
- fetch.mockImplementation(async url => {
-   if (String(url).includes('/projects')) return { ok: true, json: async () => ({ items: projects }) };
-   times.push(Date.now());
-   return failed ? { ok: false, status: 502, json: async () => { throw new SyntaxError('Unexpected end of JSON input'); } }
-     : { ok: true, json: async () => ({ items: [{ id: 'job', state: 'processing', title: '材料' }] }) };
- });
- render(<AppRouter />); await act(async () => {});
- expect(times).toHaveLength(1);
- for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
-   const count = times.length;
-   await act(async () => { await vi.advanceTimersByTimeAsync(delay - 1); });
-   expect(times).toHaveLength(count);
-   await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-   expect(times).toHaveLength(count + 1);
-   expect(times.at(-1) - times.at(-2)).toBe(delay);
+it('opens a real do receipt in its exact workbench thread', async () => {
+ const original = (await fixture.read('settings')).model.generation;
+ expect(original.has_api_key).toBe(false); expect(original.model).toBe('');
+ const configure = (allow_remote, expected_revision) => fixture.write('settings/model', { purpose: 'generation',
+  base_url: original.base_url, model: '', api_key: '', enabled: false, allow_remote, expected_revision }, 'PUT');
+ await configure(true, original.revision);
+ try {
+  const turn = await createTurn('auto', '更新热词表：\n界面验收词');
+  expect(turn.intent).toBe('do');
+  const job = (await fixture.read('jobs?project_id=default')).items.find(row => row.target?.id === turn.id);
+  expect(job.kind).toBe('task'); render(<AppRouter/>); await pageReady('workbench');
+  fireEvent.click((await jobRow(job.id)).getByRole('button', { name: job.title, exact: true }));
+  await waitFor(() => expect(parameters().get('turn_id')).toBe(turn.id));
+  expect(parameters().get('view')).toBe('workbench'); expect(parameters().get('thread_id')).toBe(turn.thread_id);
+ } finally {
+  const current = (await fixture.read('settings')).model.generation;
+  expect(current.has_api_key).toBe(false); expect(current.enabled).toBe(false);
+  await configure(false, current.revision);
  }
- expect(screen.getByText('进度暂不可用 · 重试')).toBeInTheDocument();
- expect(document.body.textContent).not.toMatch(/Unexpected|JSON|Bad Gateway/);
- failed = false;
- await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
- expect(screen.queryByText('进度暂不可用 · 重试')).not.toBeInTheDocument();
- const recovered = times.length;
- await act(async () => { await vi.advanceTimersByTimeAsync(1499); }); expect(times).toHaveLength(recovered);
- await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(times).toHaveLength(recovered + 1);
- failed = true;
- await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
- const again = times.length;
- await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(times).toHaveLength(again + 1);
 });
-
-it('marks the companion avatar instead of settings on the companion page', async () => {
- navigate('#view=companion&project_id=alpha'); render(<AppRouter />); await act(async () => {});
+it('uses exact processing and settled polling intervals with native processing requests', async () => {
+ expect(jobPollDelay(0, true)).toBe(1500); expect(jobPollDelay(0, false)).toBe(15000);
+ const times = []; fixture.beforeRequest = entry => { if (entry.path === '/api/v2/jobs') times.push(Date.now()); };
+ render(<AppRouter/>); await waitFor(() => expect(times).toHaveLength(1));
+ await elapsed(1000); expect(times).toHaveLength(1);
+ await waitFor(() => expect(times).toHaveLength(2), { timeout: 2500 });
+ expect(times[1] - times[0]).toBeGreaterThanOrEqual(1500);
+ cleanup(); const completed = times.length; await elapsed(1700); expect(times).toHaveLength(completed);
+});
+it('aborts old project jobs and ignores a late real HTTP response', async () => {
+ const delay = delayedRequest(); let oldSignal;
+ fixture.afterResponse = async entry => {
+  if (entry.path === '/api/v2/jobs' && new URLSearchParams(entry.query).get('project_id') === 'default') {
+   oldSignal = entry.signal; await delay.promise;
+  }
+ };
+ render(<AppRouter/>); await pageReady('workbench'); await waitFor(() => expect(oldSignal).toBeDefined());
+ await openTray(); navigate('#view=workbench&project_id=' + project.id); const tray = await openTray();
+ expect(await within(tray).findByRole('button', { name: '另一项目真实原件', exact: true })).toBeInTheDocument();
+ expect(oldSignal.aborted).toBe(true); await act(async () => { delay.release(); await fixture.settle(); });
+ expect(within(tray).queryByRole('button', { name: '界面验收失败原件', exact: true })).not.toBeInTheDocument();
+});
+it.each([['failed', 'failed_item_id'], ['ready', 'ready_item_id']])('opens actual %s intake using only its supported retry action', async (status, key) => {
+ const id = fixture.samples[key], job = (await fixture.read('jobs?project_id=default')).items.find(row => row.id === id);
+ expect(job.kind).toBe('intake'); render(<AppRouter/>); await pageReady('workbench');
+ fireEvent.click((await jobRow(id)).getByRole('button', { name: '重试', exact: true }));
+ await waitFor(() => expect(parameters().get('view')).toBe('library'));
+ expect(parameters().get('layer')).toBe('note'); expect(parameters().has('source_id')).toBe(false);
+ const writes = fixture.requests.filter(row => row.path === '/api/workspace/v1/items/' + id + '/retry');
+ expect(writes).toHaveLength(status === 'failed' ? 1 : 0);
+ if (status === 'failed') { expect(writes[0].status).toBe(200); expect(writes[0].body).toEqual({ project_id: 'default' }); }
+});
+it('retries an actual v2 turn and opens its exact workbench thread', async () => {
+ const job = (await fixture.read('jobs?project_id=default')).items.find(row => row.target?.id === remembered.id);
+ expect(job.kind).toBe('intake'); expect(job.state).toBe('failed'); render(<AppRouter/>); await pageReady('workbench');
+ fireEvent.click((await jobRow(job.id)).getByRole('button', { name: '重试', exact: true }));
+ await waitFor(() => expect(parameters().get('turn_id')).toBe(remembered.id));
+ const retry = fixture.requests.find(row => row.path === '/api/v2/workbench/turns/' + remembered.id + '/retry');
+ expect(retry.status).toBe(200); expect(retry.body).toEqual({ project_id: 'default' });
+ expect(parameters().get('view')).toBe('workbench'); expect(parameters().get('thread_id')).toBe(remembered.thread_id);
+});
+it('opens retired global review in the selected project library and permits switching', async () => {
+ localStorage.setItem('chriptmas-v2-project-id', 'default'); navigate('#view=rebuild-library-overview&filter=pending_memory');
+ render(<AppRouter/>); await pageReady('library'); expect(parameters().get('project_id')).toBe('default');
+ fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
+ expect(screen.queryByRole('option', { name: '全部项目', exact: true })).not.toBeInTheDocument();
+ fireEvent.click(await screen.findByRole('option', { name: project.name, exact: true })); expect(parameters().get('project_id')).toBe(project.id);
+});
+it('preserves the current page and failure status when a real intake retry cannot connect', async () => {
+ const response = await fetch('/api/workspace/v1/items/text', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ project_id: 'default', text: '独立失败重试原件', title: '独立失败重试原件' }) });
+ expect(response.ok).toBe(true); const item = await response.json(); expect(item.id).toBeTruthy();
+ const process = await fetch('/api/workspace/v1/items/' + item.id + '/process', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ project_id: 'default', remote_processing_consent: false }) });
+ expect(process.ok).toBe(true); render(<AppRouter/>); await pageReady('workbench');
+ const row = await jobRow(item.id); fixture.beforeRequest = async entry => {
+  if (entry.path === '/api/workspace/v1/items/' + item.id + '/retry') releasePressure = await saturateOwnedServer(fixture.origin);
+ };
+ fireEvent.click(row.getByRole('button', { name: '重试', exact: true }));
+ expect(await screen.findByRole('button', { name: '重试未完成 · 刷新', exact: true })).toBeInTheDocument();
+ expect(parameters().get('view')).toBe('workbench');
+ const retry = fixture.requests.find(row => row.path === '/api/workspace/v1/items/' + item.id + '/retry'); expect(retry.status).toBe(503);
+ await releasePressure(); releasePressure = undefined;
+ const current = await fetch('/api/workspace/v1/items?project_id=default');
+ expect(current.ok).toBe(true); expect((await current.json()).items.find(row => row.id === item.id).status).toBe('failed');
+});
+it('opens retired developer entries in the actual workbench', async () => {
+ localStorage.setItem('chriptmas-os-developer-mode', 'false'); navigate('#view=rebuild-contract&project_id=default');
+ render(<AppRouter/>); await pageReady('workbench'); expect(parameters().get('view')).toBe('workbench');
+ expect(screen.queryByLabelText('开发者模式未开启')).not.toBeInTheDocument();
+});
+it('uses the configured base for avatar assets and only tokens in router styles', async () => {
+ render(<AppRouter/>); await pageReady('workbench');
+ expect(screen.getByRole('button', { name: '伙伴', exact: true }).querySelector('img')).toHaveAttribute('src', import.meta.env.BASE_URL + 'mascots/bear-head-ready.webp');
+ const css = readFileSync('src/AppRouter.css', 'utf8'); expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i); expect(css).not.toContain('[data-theme="dark"]');
+});
+it('opens retired companion panels in the actual four-mode companion', async () => {
+ navigate('#view=rebuild-companion&project_id=default&panel=character'); render(<AppRouter/>); await pageReady('companion');
+ expect(within(screen.getByRole('navigation', { name: '伙伴模式' })).getAllByRole('button').map(row => row.textContent)).toEqual(['聊聊', '回顾', '专注', '安排']);
+});
+it('backs off actual unavailable jobs and resets the original interval after recovery', async () => {
+ expect([1, 2, 3, 4, 5, 6, 7].map(failures => jobPollDelay(failures, true))).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+ const times = [], received = [];
+ fixture.beforeRequest = entry => { if (entry.path === '/api/v2/jobs') times.push(Date.now()); };
+ fixture.afterResponse = entry => { if (entry.path === '/api/v2/jobs') received.push(Date.now()); };
+ releasePressure = await saturateOwnedServer(fixture.origin); render(<AppRouter/>);
+ await screen.findByRole('button', { name: '进度暂不可用 · 重试', exact: true });
+ await waitFor(() => expect(times).toHaveLength(2), { timeout: 2500 }); expect(times[1] - times[0]).toBeGreaterThanOrEqual(1000);
+ expect(document.body.textContent).not.toMatch(/Unexpected|JSON|Bad Gateway/);
+ await releasePressure(); releasePressure = undefined;
+ await waitFor(() => expect(times).toHaveLength(3), { timeout: 3500 }); expect(times[2] - times[1]).toBeGreaterThanOrEqual(2000);
+ await waitFor(() => expect(screen.queryByRole('button', { name: '进度暂不可用 · 重试', exact: true })).not.toBeInTheDocument());
+ await waitFor(() => expect(times).toHaveLength(4), { timeout: 2500 });
+ expect(times[3] - received[2]).toBeGreaterThanOrEqual(1500);
+ expect(times[3] - received[2]).toBeLessThan(2000);
+ await waitFor(() => expect(received).toHaveLength(4));
+ releasePressure = await saturateOwnedServer(fixture.origin);
+ await waitFor(() => expect(times).toHaveLength(5), { timeout: 2500 });
+ await waitFor(() => expect(received).toHaveLength(5));
+ await waitFor(() => expect(times).toHaveLength(6), { timeout: 1800 });
+ expect(times[5] - received[4]).toBeGreaterThanOrEqual(1000);
+ expect(times[5] - received[4]).toBeLessThan(2000);
+ expect(jobPollDelay(0, true)).toBe(1500); expect(jobPollDelay(0, false)).toBe(15000);
+});
+it('marks the companion avatar and leaves settings unselected on the companion page', async () => {
+ navigate('#view=companion&project_id=default'); render(<AppRouter/>); await pageReady('companion');
  expect(screen.getByRole('button', { name: '伙伴', exact: true })).toHaveAttribute('aria-current', 'page');
  expect(screen.getByRole('button', { name: '设置', exact: true })).not.toHaveAttribute('aria-current');
 });

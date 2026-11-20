@@ -51,6 +51,30 @@ def redact_log_text(text):
     return redact_secrets(_URL_QUERY.sub(r'\1', text))
 
 
+def log_task_failure(error, *, stage):
+    if not isinstance(error, BaseException):
+        raise TypeError('task_failure_exception_required')
+    if stage not in {'progress', 'projection'}:
+        raise ValueError('task_failure_stage_invalid')
+    # 诊断只保留类型、阶段和本仓代码位置，异常参数可能含正文或凭据。
+    frames = []
+    cursor = error.__traceback__
+    while cursor is not None:
+        module = cursor.tb_frame.f_globals.get('__name__', '')
+        function = cursor.tb_frame.f_code.co_name
+        if isinstance(module, str) and module.startswith(('backend.', 'core.')):
+            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}', function):
+                frames.append(f'{module.rsplit(".", 1)[-1]}.{function}:{cursor.tb_lineno}')
+        cursor = cursor.tb_next
+    kind = redact_log_text(type(error).__name__)
+    frames = tuple(redact_log_text(frame) for frame in frames[-6:])
+    reason = ({'task draft operation changed': 'task_draft_operation_changed'}.get(error.args[0], 'unclassified_failure')
+        if len(error.args) == 1 and type(error.args[0]) is str else 'unclassified_failure')
+    _turn_log.error('task_failure stage=%s exception_type=%s reason=%s frames=%s', stage, kind, reason, ' > '.join(frames),
+        extra={'failure_stage': stage, 'failure_exception_type': kind, 'failure_frames': frames,
+            'failure_reason': reason})
+
+
 @contextmanager
 def runtime_log_scope(root, *, request_id='-', turn_id='-', lease=None, correlation=None):
     token = _context.set(_Context(Path(root).absolute(), request_id, turn_id, lease, correlation))

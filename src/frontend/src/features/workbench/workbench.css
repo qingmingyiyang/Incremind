@@ -1,9 +1,9 @@
 .workbench-layout{display:flex;width:100%;min-height:100%;flex:1;align-items:stretch}
-.ui-composer .workbench-executor{min-width:0;max-width:180px;padding:8px;color:var(--muted);font:12px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .workbench-executor-settings{display:inline-flex;align-items:center;gap:8px;margin-top:16px;padding:8px 0;border:0;background:transparent;color:var(--muted);font:13px var(--sans);cursor:pointer}
 .workbench{width:100%;max-width:784px;min-width:0;margin:0 auto;padding:24px 32px;min-height:100%;flex:1;display:flex;flex-direction:column;gap:28px;color:var(--ink);box-sizing:border-box}
-.workbench.is-empty{justify-content:flex-start;padding-top:96px;padding-bottom:96px}
+.workbench.is-empty{justify-content:flex-start;padding-top:64px;padding-bottom:96px}
 .workbench h1{font-family:var(--serif);font-size:52px;font-weight:700;line-height:1.4;margin:0 0 4px}
+.workbench>.workbench-daystat h1{font-size:52px;line-height:1.2}
 .workbench-history{display:flex;gap:12px;align-items:center}
 .workbench-history select{min-width:0;max-width:320px;width:100%;flex:1;background:transparent;border:0;border-bottom:1px solid var(--line);color:var(--muted);padding:8px;font-size:13px}
 .workbench-history button,.workbench-receipt-title button{background:transparent;border:0;color:var(--red);padding:8px;cursor:pointer}
@@ -13,6 +13,7 @@
 .workbench-bubble{max-width:520px;margin:0 0 20px auto;width:fit-content;border-radius:var(--r-panel);background:var(--sunk);padding:12px 16px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink2);font-size:15px}
 .workbench-receipt-title{display:flex;gap:12px;align-items:center;flex-wrap:nowrap;font-size:16px;font-weight:500}
 .workbench-memory-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.workbench-media-method{font:12px var(--mono);color:var(--muted);white-space:nowrap}
 .workbench-receipt-title button{flex:none}
 .workbench-task-title{flex-wrap:wrap}
 .workbench-task-title .workbench-memory-title{white-space:normal;overflow-wrap:anywhere}
@@ -26,6 +27,7 @@
 .workbench-composer{position:sticky;bottom:24px;margin-top:auto;background:var(--paper);z-index:1}
 .workbench.is-empty .workbench-composer{position:static;margin-top:0}
 .workbench-error{font-size:13px;color:var(--red);margin:8px 0}
+.workbench-request-state{display:flex;align-items:center;gap:8px;margin:8px 0}
 .workbench-project-action{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .workbench-ask-layers{margin-top:12px}
 @media(min-width:1024px){.workbench-layout>.ui-focus-panel{position:sticky;top:0;height:calc(100dvh - 56px);align-self:flex-start}.desktop-titlebar+.ui-shell .workbench-layout>.ui-focus-panel{height:calc(100dvh - 96px)}}
@@ -68,14 +70,32 @@
 .workbench-stop,.workbench-receipt-title .workbench-stop{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;margin-left:auto;padding:0;border:0;background:transparent;color:var(--muted);cursor:pointer}
 .workbench-stop:hover:not(:disabled){color:var(--ink)}.workbench-stop:disabled{opacity:.5;cursor:default}
 
-.workbench-home-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;margin-top:16px}
-.workbench-home-grid>section{min-width:0}
-.workbench-home-grid h2{display:flex;align-items:center;gap:8px;min-height:24px;margin:0 0 12px;color:var(--muted);font:400 12px var(--sans)}
-.workbench-home-grid h2>button,.workbench-first-action button{display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:4px 8px;border:0;background:transparent;color:var(--ink2);font:13px var(--sans);cursor:pointer}
-.workbench-home-grid h2>button{margin-left:auto}
-.workbench-home-grid .ui-row-title,.workbench-history-panel .ui-row-sub{white-space:normal;overflow-wrap:anywhere}
+.workbench-history-panel .ui-row-sub{white-space:normal;overflow-wrap:anywhere}
+
+/* 首页输入框下方最多两行：待确认入口与接着聊，样子用 Button 的 row */
+.workbench-home-lines{display:flex;flex-direction:column;gap:4px;min-width:0;margin-top:-16px}
+.workbench-home-count{font-family:var(--mono);color:var(--red)}
+.workbench-home-thread{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink2)}
+
+.workbench-daystat{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px 18px;margin:0 0 4px}
+.workbench-daystat h1{font-family:var(--serif);font-size:15px;font-weight:700;letter-spacing:.06em;line-height:1.4;margin:0;color:var(--ink2)}
+@media(max-width:759px){
+  .workbench>.workbench-daystat h1{font-size:24px;line-height:1.3}
+  .workbench-daystat{flex-direction:column;align-items:flex-start;gap:6px}
+  .workbench-home-lines{margin-top:-8px}
+}
 .workbench button.workbench-primary{background:var(--red);color:var(--on-red);border:1px solid var(--red);border-radius:var(--r-control)}
 .workbench-first-action{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;font:13px/1.5 var(--sans);color:var(--muted)}
+.workbench-first-receipt{margin-top:12px;min-width:0}
+.workbench-first-hint{margin:0 0 8px;color:var(--muted);font:13px/1.5 var(--sans)}
+.workbench-first-insight{margin:8px 0;font:700 18px/1.5 var(--serif)}
+.workbench-first-receipt blockquote{margin:8px 0 12px;padding-inline-start:12px;border-inline-start:1px solid var(--line2);color:var(--muted);overflow-wrap:anywhere}
+.workbench-first-actions{display:flex;flex-wrap:wrap;gap:8px}
+.workbench-first-receipt .settings-provider-key>.ui-button-primary{height:auto;min-height:40px;border-color:var(--red);background:var(--red);color:var(--on-red)}
+.workbench-first-receipt .settings-provider-key>.ui-button-primary:hover:not(:disabled){border-color:color-mix(in srgb,var(--red) 86%,var(--ink));background:color-mix(in srgb,var(--red) 86%,var(--ink))}
+.workbench-first-receipt .settings-provider-key>.ui-button-primary:disabled{border-color:var(--line2);background:var(--sunk);color:var(--muted)}
+@media(max-width:759px){.workbench-first-receipt .settings-provider-key>.ui-button-primary{min-height:44px}}
+.workbench-first-receipt textarea{display:block;box-sizing:border-box;width:100%;min-height:72px;margin-bottom:8px;padding:8px;border:1px solid var(--line2);border-radius:var(--r-control);background:var(--panel);color:var(--ink);font:16px/1.5 var(--sans)}
 .workbench-history-search{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line2);margin-bottom:12px;color:var(--muted)}
 .workbench-history-search input{width:100%;min-width:0;min-height:44px;padding:4px 0;border:0;background:transparent;color:var(--ink);font:14px var(--sans)}
 .workbench-history-row>svg{flex:none;color:var(--red)}
@@ -100,4 +120,19 @@
 .workbench-intervention-heading strong{display:block;color:var(--ink2);overflow-wrap:anywhere}
 .workbench-outcome-sources{padding:12px 0;margin-bottom:16px;border-bottom:1px solid var(--line2);font:13px/1.6 var(--sans)}
 .workbench-external-progress{margin-top:12px;color:var(--muted);font:13px/1.7 var(--sans)}.workbench-external-progress summary{cursor:pointer;color:var(--ink2);overflow-wrap:anywhere}.workbench-external-progress summary>span{margin-left:12px;font:12px var(--mono);color:var(--muted)}.workbench-external-progress details>p{font:12px var(--sans)}.workbench-external-progress .ui-row{min-height:36px;padding:4px 0}.workbench-external-progress .ui-row-meta,.workbench-external-usage{font:12px/1.8 var(--mono);overflow-wrap:anywhere}.workbench-external-usage{color:var(--muted);margin-top:8px}
-@media(max-width:759px){.workbench.is-empty{padding-top:28px;padding-bottom:96px;gap:20px}.workbench h1{font-size:30px}.workbench-home-grid{grid-template-columns:minmax(0,1fr);gap:20px;margin-top:8px}.workbench-home-grid h2>button,.workbench-first-action button,.workbench-original-status button,.workbench-task-meta button,.workbench-turn-route button{min-height:44px}.ui-composer .workbench-executor{max-width:100px;padding:4px;font-size:12px}}
+@media(max-width:759px){.workbench.is-empty{padding-top:28px;padding-bottom:96px;gap:20px}.workbench h1{font-size:30px}.workbench>.workbench-daystat h1{font-size:30px}.workbench-first-action button,.workbench-original-status button,.workbench-task-meta button,.workbench-turn-route button{min-height:44px}}
+@media (max-width: 759px) {
+  .workbench-history > button,
+  .workbench-history > select,
+  .workbench .ui-conversation-menu button { min-height: 44px; }
+  .workbench .ui-conversation-menu > button { min-width: 44px; }
+  .workbench-insight-open > .ui-insight-chip { box-sizing: border-box; }
+  .workbench-insight-open .ui-insight-chip > [data-user-content] { min-width: 0; overflow-wrap: anywhere; }
+  .workbench-insight-open .ui-insight-chip > button,
+  .workbench-insight-open > button {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+  }
+  .workbench-insight-open > button { justify-content: center; align-items: center; }
+}

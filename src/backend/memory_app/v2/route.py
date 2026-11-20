@@ -1,7 +1,7 @@
 """Thin workbench routing orchestration over the durable auxiliary Turn kernel."""
 from __future__ import annotations
 
-from .policies import get, override
+from .policies import PINNED_VERSIONS, get, override
 from .policies.route import v1 as legacy_route
 from .policies.pipelines import interfaces_for_turn, versions_for_turn
 from datetime import datetime, timedelta, timezone
@@ -299,7 +299,7 @@ class RouteService:
                     has_files=has_files, manual_intent='do')
             return _fallback(text, has_files, reason="manual", intent=intent)
         # 完整词表指令固定为单一干活，保留原文；这里只路由，不保存词表。
-        if not has_files and get('agent_data', version='@1').parse_instruction(parse_scope_tag(text)[2]) is not None:
+        if not has_files and get('agent_data', version=PINNED_VERSIONS['route_agent_data']['version']).parse_instruction(parse_scope_tag(text)[2]) is not None:
             plan = _fallback(text, False, reason='explicit_lexicon_instruction', intent='do')
             if getattr(get('route'), 'data_operations', False):
                 plan.parts[0] = DataRoutePart(**plan.parts[0].model_dump(), data_operation='lexicon.maintain')

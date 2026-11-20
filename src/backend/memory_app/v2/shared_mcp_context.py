@@ -8,7 +8,7 @@ from .budget import text_tokens
 from .external_agent_guard import _BINDINGS, _RESERVATIONS
 from .external_context import ARCHIVE, CAPABILITY, SHARED_ARCHIVE_VERSION, ExternalContextError, _encoded, _safe
 from .external_executor_plugins import effective_external_agent_settings
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .policies.pipelines import versions_for_turn
 from .privacy import privacy_revision
 from .shared_external_catalog import SharedExternalCatalog
@@ -97,7 +97,7 @@ class SharedMcpContext:
             catalog = self.catalog.snapshot(request['client'], native, central=central, actor_reader=tx, queries=queries)
             binding = self._binding(tx, turn_id, request, [], [])
             tx.commit()
-        handoff = get('handoff', version='@3')(catalog['projects'], count_tokens=text_tokens, budget=request['budget'])
+        handoff = get('handoff', version=PINNED_VERSIONS['handoff_projects']['version'])(catalog['projects'], count_tokens=text_tokens, budget=request['budget'])
         shared = {'schema_version': 1, 'kind': 'catalog', 'native': native, 'catalog': catalog}
         return self._save(turn_id, request, binding, shared, handoff, **identity)
 
@@ -127,7 +127,7 @@ class SharedMcpContext:
                     or archive['selections'] != [] or archive['mapping'] != {}
                     or binding['material_refs'] != [] or binding['source_snapshots'] != []
                     or native['policy_versions']['handoff'] != '@3'
-                    or _encoded(archive['handoff']) != _encoded(get('handoff', version='@3')(
+                    or _encoded(archive['handoff']) != _encoded(get('handoff', version=PINNED_VERSIONS['handoff_projects']['version'])(
                         shared['catalog']['projects'], count_tokens=text_tokens, budget=request['budget']))):
                 raise ExternalContextError('external_context_binding_invalid')
         else:

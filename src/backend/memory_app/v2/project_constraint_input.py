@@ -10,7 +10,7 @@ from core.ai_kernel.product_admission import ProductAdmissionItem, bundle_from_p
 from ..constraints import ProjectConstraintService
 from ..transaction_records import TransactionRecords
 from ..workbench_identity_binding import execution_owner
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 KIND = 'project-constraints-v1'
@@ -131,7 +131,7 @@ class ProjectConstraintInput:
             if self._owner() != owner:
                 raise RecognitionConflict('project constraints owner changed')
         return {'version': 'project-constraints@1', 'owner': owner, 'physical': deepcopy(self.physical),
-                'project_id': project, 'items': items, 'prompt': get('constraint_scope', version='@1')().prompt(items)}
+                'project_id': project, 'items': items, 'prompt': get('constraint_scope', version=PINNED_VERSIONS['constraint_scope']['version'])().prompt(items)}
 
     def augment(self, request, store, items):
         if not self.eligible(request) or any(item.kind == 'material-origin-v1' for item in items):
@@ -231,7 +231,7 @@ class ProjectConstraintInput:
         if snapshot is None or not snapshot['prompt']:
             return result
         block = {'role': 'system', 'content': snapshot['prompt']}
-        prefix = get('constraint_scope', version='@1')().instruction_prefix
+        prefix = get('constraint_scope', version=PINNED_VERSIONS['constraint_scope']['version'])().instruction_prefix
         existing = [row for row in result if row.get('role') == 'system'
                     and isinstance(row.get('content'), str) and row['content'].startswith(prefix)]
         if existing:

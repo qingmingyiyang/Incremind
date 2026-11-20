@@ -1,0 +1,6 @@
+.weekly-numbers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;width:100%;min-width:0;color:var(--ink)}
+.weekly-numbers>span{min-width:0;font:20px var(--mono);white-space:nowrap}
+.weekly-numbers-history .ui-row-open,.settings-page .settings-data-layout .weekly-numbers-history .ui-row-open{min-width:0;flex:0 0 56px}
+.weekly-numbers-history .weekly-numbers{flex:1}
+.weekly-numbers-history time{font:12px var(--mono);color:var(--muted)}
+.weekly-numbers-history .weekly-numbers>span{font-size:14px}

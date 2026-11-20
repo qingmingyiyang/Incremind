@@ -31,6 +31,18 @@ recognition = app.state.recognition_service
 source = recognition.stage_experience(scope=review_scope, content='项目复盘要保留原始数据。')
 recognition.propose(scope=review_scope, content='复盘保留原始数据', conditions=['项目已经结束'], source_experience_ids=[source])
 
+budget_scope = WorkScope('local-user', 'ui-budget')
+for identity, content, publish in [
+    ('confirmed', '间隔重复，记得更牢。', True),
+    ('pending', '复习前先自测一遍。', False),
+]:
+    source = recognition.stage_experience(scope=budget_scope, content=content)
+    candidate = recognition.propose(scope=budget_scope, content=content, candidate_id=f'budget-{identity}',
+                                    source_experience_ids=[source])
+    if publish:
+        recognition.publish(scope=budget_scope, candidate_id=candidate.id, expected_revision=candidate.revision,
+                            reviewer='user')
+
 
 @app.middleware('http')
 async def record_request(request, call_next):

@@ -1,20 +1,47 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceGate } from '../../src/frontend/src/features/settings/DeviceGate';
 import { SettingsDevices } from '../../src/frontend/src/features/settings/SettingsDevices';
 import { ProductFileLink } from '../../src/frontend/src/shared/ui/ProductFileLink';
 import { forgetDeviceCredential, readDeviceCredential, saveDeviceCredential } from '../../src/frontend/src/shared/api/deviceTransport';
+import { Blob as NativeBlob, File as NativeFile, resolveObjectURL } from 'node:buffer';
+import { URL as NativeURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { realAppServer } from './integration-app/appFixture';
+import { workbenchApi } from '../../src/frontend/src/features/workbench/workbenchApi';
+
+const { FormData: NativeFormData } = createRequire(import.meta.url)('../../src/frontend/node_modules/undici');
+const downloadCase = 'downloads product bytes with Bearer while external links retain their native target';
 
 const key = 'k'.repeat(43);
-let wire;
+let wire, fixture, downloadSession, downloadImages;
+const originalBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP48eUtAAXBAtqG4XLmAAAAAElFTkSuQmCC', 'base64');
 const response = (value, status = 200) => ({ ok: status < 400, status, json: async () => value });
 const device = { device_id: 'device-a', user_id: 'local-user', name: '手机', created_at: '2026-10-05T00:00:00Z',
   last_seen_at: '2026-10-05T00:00:00Z', revoked_at: null, revision: 1 };
 const listed = () => ({ mode: 'server', device_id: device.device_id, items: [device] });
-beforeEach(() => {
+beforeAll(async () => {
+  fixture = await realAppServer({ mode: 'server' });
+  const pairing = await fixture.write('devices/pair', {}, 'POST');
+  const code = new URLSearchParams(new NativeURL(pairing.url).hash.slice(1)).get('code');
+  downloadSession = await fixture.write('devices/exchange', { code, name: '原件下载验收设备' }, 'POST');
+  const originalFormData = globalThis.FormData;
+  try {
+    globalThis.FormData = NativeFormData;
+    saveDeviceCredential(downloadSession);
+    const item = await workbenchApi.file('default', new NativeFile([originalBytes], '图一.png', { type: 'image/png' }));
+    downloadImages = await workbenchApi.images('default', item.id);
+  } finally {
+    globalThis.FormData = originalFormData;
+    forgetDeviceCredential();
+  }
+}, 180000);
+afterAll(async () => { await fixture?.close(); downloadSession = undefined; }, 30000);
+beforeEach(({ task }) => {
   localStorage.clear(); forgetDeviceCredential();
   history.replaceState(null, '', '/');
+  if (task.name === downloadCase) return;
   wire = vi.fn().mockResolvedValue(response(listed()));
   vi.stubGlobal('fetch', wire);
 });
@@ -102,19 +129,47 @@ it('a late pairing response for an old settings scope cannot display credentials
   expect(screen.queryByRole('link', { name: '配对链接' })).toBeNull();
 });
 
-it('downloads product bytes with Bearer while external links retain their native target', async () => {
-  saveDeviceCredential({ key, device });
-  const original = new Blob(['original-image-bytes']);
-  wire.mockResolvedValue({ ok: true, status: 200, blob: async () => original });
-  const create = vi.fn().mockReturnValue('blob:synthetic');
-  vi.stubGlobal('URL', class extends URL { static createObjectURL = create; static revokeObjectURL = vi.fn(); });
-  const clicks = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  render(<><ProductFileLink href="/api/v2/image/original" name="图一.png">图一</ProductFileLink><ProductFileLink href="https://outside.example/file">外链</ProductFileLink></>);
-  fireEvent.click(screen.getByRole('link', { name: '图一' }));
-  await waitFor(() => expect(clicks).toHaveBeenCalledTimes(1));
-  expect(create).toHaveBeenCalledWith(original);
-  expect(new Headers(wire.mock.calls[0][1].headers).get('Authorization')).toBe('Bearer ' + key);
-  expect(screen.getByRole('link', { name: '外链' }).getAttribute('href')).toBe('https://outside.example/file');
+it(downloadCase, async () => {
+  const originalGlobals = { URL: globalThis.URL, Blob: globalThis.Blob };
+  const downloads = [];
+  const observeDownload = event => {
+    const anchor = event.target.closest?.('a');
+    if (!anchor?.download) return;
+    event.preventDefault();
+    downloads.push({ name: anchor.download, href: anchor.href, blob: resolveObjectURL(anchor.href) });
+  };
+  try {
+    // 使用 Node 配套的 Blob 与对象 URL 核对实际 HTTP 字节。
+    globalThis.URL = NativeURL;
+    globalThis.Blob = NativeBlob;
+    saveDeviceCredential(downloadSession);
+    expect(downloadImages.images).toHaveLength(1);
+    let credentialMatches = false;
+    fixture.beforeRequest = (entry, _url, options) => {
+      if (entry.path.endsWith('/images/1'))
+        credentialMatches = new Headers(options.headers).get('Authorization') === 'Bearer ' + downloadSession.key;
+    };
+    document.addEventListener('click', observeDownload);
+    render(<><ProductFileLink href={downloadImages.images[0].url} name="图一.png">图一</ProductFileLink><ProductFileLink href="https://outside.example/file">外链</ProductFileLink></>);
+    fireEvent.click(screen.getByRole('link', { name: '图一' }));
+    await waitFor(() => expect(downloads).toHaveLength(1));
+    expect(downloads[0].name).toBe('图一.png');
+    expect(downloads[0].blob.size).toBe(originalBytes.length);
+    expect(Buffer.from(await downloads[0].blob.arrayBuffer())).toEqual(originalBytes);
+    expect(credentialMatches).toBe(true);
+    expect(fixture.requests.find(entry => entry.path.endsWith('/images/1')).status).toBe(200);
+    expect(screen.getByRole('link', { name: '外链' }).getAttribute('href')).toBe('https://outside.example/file');
+    expect(screen.getByRole('link', { name: '外链' }).getAttribute('target')).toBe('_blank');
+    await waitFor(() => expect(resolveObjectURL(downloads[0].href)).toBeUndefined(), { timeout: 3000 });
+    expect(screen.queryByRole('alert')).toBeNull();
+  } finally {
+    cleanup();
+    document.removeEventListener('click', observeDownload);
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    for (const download of downloads) NativeURL.revokeObjectURL(download.href);
+    Object.assign(globalThis, originalGlobals);
+    forgetDeviceCredential();
+  }
 });
 
 it('a late old item download cannot trigger a link in the newly selected item', async () => {

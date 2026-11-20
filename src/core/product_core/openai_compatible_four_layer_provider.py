@@ -15,7 +15,7 @@ class OpenAICompatibleFourLayerProviderError(ValueError):
 class OpenAICompatibleFourLayerProviderSettings:
     provider_name: str = "deepseek"
     endpoint_url: str = "https://api.deepseek.com/chat/completions"
-    model: str = "deepseek-chat"
+    model: str = "deepseek-flash"
     timeout_seconds: float = 60.0
     max_tokens: int = 2048
     temperature: float = 0.0

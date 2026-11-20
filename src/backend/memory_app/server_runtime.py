@@ -443,11 +443,12 @@ class _Child:
 
 class UserApplicationPool:
     def __init__(self, users, *, factory, clock=time.monotonic, idle_seconds=1800,pending_jobs=None,
-                 model_balances=None):
+                 model_balances=None, bind_server_identity=True):
         self.users, self.factory, self.clock = users, factory, clock
         self.idle_seconds = idle_seconds
         self.pending_jobs = pending_jobs
         self.model_balances = model_balances
+        self._bind_server_identity = bind_server_identity
         self._model_balance_jobs = {}
         self._request_leases = {}
         self.restore_admission = None
@@ -592,9 +593,10 @@ class UserApplicationPool:
                             app = self.factory(root, user_id)
                             if inspect.isawaitable(app):
                                 app = await app
-                            if getattr(app.state,'server_user_id',user_id) != user_id:
-                                raise ValueError('server_user_mismatch')
-                            app.state.server_user_id=user_id
+                            if self._bind_server_identity:
+                                if getattr(app.state, 'server_user_id', user_id) != user_id:
+                                    raise ValueError('server_user_mismatch')
+                                app.state.server_user_id = user_id
                             lifetime = app.router.lifespan_context(app)
                             await lifetime.__aenter__()
                             if self.loaded_observer is not None:

@@ -14,6 +14,22 @@ from fastapi import HTTPException
 from .workspace_contracts import _MAX_FILE, _MAX_TEXT, _text
 
 
+def remote_fetch_allowed(error_code, *, policy, personal_deepseek_key, generation_egress_open,
+                         private_project, private_source):
+    """本机抓取失败后是否交给 DeepSeek 代抓：策略、错误码、连接、外发开关与私密五项同时满足。"""
+    flags = (personal_deepseek_key, generation_egress_open, private_project, private_source)
+    if any(type(flag) is not bool for flag in flags):
+        raise ValueError('link_fetch_decision_input_invalid')
+    return (policy['remote_fallback'] is True and error_code in policy['fallback_on']
+            and personal_deepseek_key and generation_egress_open
+            and not private_project and not private_source)
+
+
+def remote_link_text(content, title):
+    """代抓正文与本机抓取共用 source_text 的长度限制；标题保留，空标题返回 None。"""
+    return _text(content[:_MAX_TEXT], "source_text"), title[:200].strip() or None
+
+
 def _request_target(parsed):
     # 原网址和已有百分号编码保持，路径与查询仅在发出请求时编码。
     path = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=[]")

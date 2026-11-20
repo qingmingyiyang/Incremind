@@ -1,6 +1,6 @@
 # 架构
 
-更新：2026-10-03（新增 §0 设计理念、§7 模块与替换；§4 场景改为带项目层）。2026-10-03（二）：新增 §8 部署与计算放置（同日修订：服务器多用户、管理员为最高权限、手机分担轻计算、每个用户自己配置模型密钥、共享项目 §8.6、分享对话 §8.7）；§7.3 增加 search、nudge 两个接口；§7.6 增加一份材料拆到多个项目、别人的画像放哪。2026-10-03（三）：新增 §9 接入通用 agent；§7.3 增加 handoff 接口；同日增补 §9.5–§9.7（借鉴的接入方式、代理接入、方法导出为 skill）。2026-10-04：§5.4、§5.5 增加接着写、需更新、灵感引用、去别的项目问和你定的提醒；§7.3 增加 elsewhere、continuation、style、stale 四个接口；新增 §7.7 成果。同日：§5.4 增加续读与断网重试（T14.5），§7.3 增加 retry 接口。2026-10-06：§4、§5.2、§5.4、§5.5 增加使用信号、纠偏、待补、停止生成与请求编号；§7.2 增加信号相关的事实与推导；§7.3 增加 reask、review、gap 三个接口；新增 §7.8 使用信号；§8.3 增加日志与每日自动备份。同日（二）：§8.3 增加安装包与数据根分开（U4）。2026-10-07：§4"向量本地优先"补上本机档；§5.2 增加向量的本机 / 外接模式与安装；§8.2 向量的本机档改为 EmbeddingGemma 2；§8.4 服务器上共用一份向量模型（plan"用户追加：本机向量"V0–V3）。执行顺序见 [notes/plan.md](notes/plan.md)，设计见 [DESIGN.md](DESIGN.md)，公共能力见 [COMPONENTS.md](COMPONENTS.md)，规则见 [AGENTS.md](AGENTS.md)。
+产品设计见 [DESIGN.md](DESIGN.md)，公共能力见 [COMPONENTS.md](COMPONENTS.md)。
 
 ## 0. 设计理念（2026-10-03 用户与设计方讨论）
 
@@ -58,42 +58,386 @@ flowchart LR
   R0 --> A[回答 + 引用 + 层级]
 ```
 
+### 表一：内部名字对照
+
+按写入点登记 319 个固定集合和 1 个 UTC 日期命名族，共 320 行。类、路由与读模型使用同一集合身份。五名词列登记实体归属，设置、回执、索引、租约、资格、运行状态与辅助旁路归内部机制。
+
+SQL 指当前 owner 持有的 `SQLiteStructuredRecordStore` 集合，物理表为 `crp_structured_records`，用户、共享项目、服务器根各自隔离；JSON 指带 namespace 的 `JsonObjectStore`。文稿适配指 `ObjectStoreDocumentRepository` 经当前 `SQLiteDocumentRepository` 写入三个文稿集合。`workbench_asr_bindings` 的 JSON 转写绑定与 SQL 恢复身份属于不同事实。
+
+模块前缀：`M/` = `src/backend/memory_app/`，`R/` = `src/backend/recognition/`，`D/` = `src/core/document_engine/`，`S/` = `src/core/storage_provider/`，`B/` = `src/backend/shared/`。每行列出真实写入入口，其他写入点及删除点在同号清单中；同一事实多写者标为待合并，本任务保留实现。
+
+| 内部名字 | 对应五名词或内部机制 | 权威存储 | 写入模块 | 核对索引 |
+| --- | --- | --- | --- | --- |
+| `admin_audit` | 内部机制 | SQL | `M/server_audit.py` | C001 |
+| `audio_asset_refs` | 原件 | JSON | `M/workspace_audio.py` | C002 |
+| `document_markdown` | 整理稿（含摘要） | 文稿适配 / SQL | `D/runtime.py` | C003 |
+| `document_retrieval_index` | 内部机制 | SQL | `D/retrieval_index.py` | C004 |
+| `document_revisions` | 整理稿（含摘要） | 文稿适配 / SQL | `D/runtime.py` | C005 |
+| `documents` | 整理稿（含摘要） | 文稿适配 / SQL | `D/runtime.py` | C006 |
+| `original_text_retrieval_index` | 内部机制 | SQL | `S/source_retrieval_index.py` | C007 |
+| `project_constraints` | 内部机制 | SQL | `M/constraints.py` | C008 |
+| `recognition_candidates` | 认识 | SQL | `R/service.py` | C009 |
+| `recognition_experiences` | 内部机制 | SQL | `R/service.py` | C010 |
+| `recognition_generation_mode` | 内部机制 | SQL | `M/model_config.py` | C011 · 待合并 |
+| `recognition_model_config` | 内部机制 | SQL | `M/model_config.py` | C012 · 待合并 |
+| `recognition_questions` | 内部机制 | SQL | `R/service.py` | C013 |
+| `recognition_recall_preferences` | 内部机制 | SQL | `M/v2/auto_forget.py` | C014 · 待合并 |
+| `recognition_relation_proposals` | 内部机制 | SQL | `M/relations.py` | C015 |
+| `recognition_relations` | 认识 | SQL | `M/v2/links.py` | C016 |
+| `recognition_restructure_proposals` | 内部机制 | SQL | `R/restructuring.py` | C017 |
+| `recognition_versions` | 认识 | SQL | `R/service.py` | C018 |
+| `recognitions` | 认识 | SQL | `R/service.py` | C019 |
+| `record_lineage_confirmations` | 内部机制 | SQL | `S/record_lineage.py` | C020 |
+| `record_lineage_context_packets` | 内部机制 | SQL | `S/record_lineage.py` | C021 |
+| `record_lineage_document_markdown` | 内部机制 | SQL | `S/record_lineage.py` | C022 |
+| `record_lineage_document_revisions` | 内部机制 | SQL | `S/record_lineage.py` | C023 |
+| `record_lineage_documents` | 内部机制 | SQL | `S/record_lineage.py` | C024 |
+| `record_lineage_draft_operations` | 内部机制 | SQL | `S/record_lineage.py` | C025 |
+| `record_lineage_experience_origins` | 内部机制 | SQL | `S/record_lineage.py` | C026 |
+| `record_lineage_experiences` | 内部机制 | SQL | `S/record_lineage.py` | C027 |
+| `record_lineage_external_deliveries` | 内部机制 | SQL | `S/record_lineage.py` | C028 |
+| `record_lineage_external_inputs` | 内部机制 | SQL | `S/record_lineage.py` | C029 |
+| `record_lineage_facts` | 内部机制 | SQL | `S/record_lineage.py` | C030 |
+| `record_lineage_first_confirmations` | 内部机制 | SQL | `S/record_lineage.py` | C031 |
+| `record_lineage_first_context_packets` | 内部机制 | SQL | `S/record_lineage.py` | C032 |
+| `record_lineage_first_document_markdown` | 内部机制 | SQL | `S/record_lineage.py` | C033 |
+| `record_lineage_first_document_revisions` | 内部机制 | SQL | `S/record_lineage.py` | C034 |
+| `record_lineage_first_documents` | 内部机制 | SQL | `S/record_lineage.py` | C035 |
+| `record_lineage_first_draft_operations` | 内部机制 | SQL | `S/record_lineage.py` | C036 |
+| `record_lineage_first_experience_origins` | 内部机制 | SQL | `S/record_lineage.py` | C037 |
+| `record_lineage_first_experiences` | 内部机制 | SQL | `S/record_lineage.py` | C038 |
+| `record_lineage_first_external_deliveries` | 内部机制 | SQL | `S/record_lineage.py` | C039 |
+| `record_lineage_first_external_inputs` | 内部机制 | SQL | `S/record_lineage.py` | C040 |
+| `record_lineage_first_product_turns` | 内部机制 | SQL | `S/record_lineage.py` | C041 |
+| `record_lineage_first_projects` | 内部机制 | SQL | `S/record_lineage.py` | C042 |
+| `record_lineage_first_recognition_candidates` | 内部机制 | SQL | `S/record_lineage.py` | C043 |
+| `record_lineage_first_recognition_tasks` | 内部机制 | SQL | `S/record_lineage.py` | C044 |
+| `record_lineage_first_recognitions` | 内部机制 | SQL | `S/record_lineage.py` | C045 |
+| `record_lineage_first_research_reads` | 内部机制 | SQL | `S/record_lineage.py` | C046 |
+| `record_lineage_first_review_intents` | 内部机制 | SQL | `S/record_lineage.py` | C047 |
+| `record_lineage_first_task_executions` | 内部机制 | SQL | `S/record_lineage.py` | C048 |
+| `record_lineage_first_workspace_items` | 内部机制 | SQL | `S/record_lineage.py` | C049 |
+| `record_lineage_product_turns` | 内部机制 | SQL | `S/record_lineage.py` | C050 |
+| `record_lineage_projects` | 内部机制 | SQL | `S/record_lineage.py` | C051 |
+| `record_lineage_recognition_candidates` | 内部机制 | SQL | `S/record_lineage.py` | C052 |
+| `record_lineage_recognition_tasks` | 内部机制 | SQL | `S/record_lineage.py` | C053 |
+| `record_lineage_recognitions` | 内部机制 | SQL | `S/record_lineage.py` | C054 |
+| `record_lineage_research_reads` | 内部机制 | SQL | `S/record_lineage.py` | C055 |
+| `record_lineage_review_intents` | 内部机制 | SQL | `S/record_lineage.py` | C056 |
+| `record_lineage_task_executions` | 内部机制 | SQL | `S/record_lineage.py` | C057 |
+| `record_lineage_workspace_items` | 内部机制 | SQL | `S/record_lineage.py` | C058 |
+| `server_admin_write_bindings` | 内部机制 | SQL | `M/v2/citation_refs.py` | C059 |
+| `server_admin_writes` | 内部机制 | SQL | `M/v2/citation_refs.py` | C060 |
+| `server_device_presence` | 内部机制 | SQL | `M/v2/android_mobile.py` | C061 |
+| `server_devices` | 内部机制 | SQL | `M/v2/android_mobile.py` | C062 · 待合并 |
+| `server_job_usage` | 内部机制 | SQL | `M/server_jobs.py` | C063 |
+| `server_login_attempts` | 内部机制 | SQL | `M/v2/server_accounts.py` | C064 |
+| `server_login_credentials` | 内部机制 | SQL | `M/v2/server_credentials.py` | C065 |
+| `server_login_devices` | 内部机制 | SQL | `M/v2/devices.py` | C066 |
+| `server_login_names` | 内部机制 | SQL | `M/v2/server_credentials.py` | C067 |
+| `server_mobile_certificates` | 内部机制 | SQL | `M/v2/android_mobile.py` | C068 |
+| `server_mobile_invites` | 内部机制 | SQL | `M/v2/android_mobile.py` | C069 |
+| `server_model_allocations` | 内部机制 | SQL | `M/v2/server_models.py` | C070 |
+| `server_model_attempt_metering` | 内部机制 | SQL | `M/v2/server_model_balance.py` | C071 |
+| `server_model_balance_entries` | 内部机制 | SQL | `M/v2/server_model_balance.py` | C072 |
+| `server_model_balances` | 内部机制 | SQL | `M/v2/server_model_balance.py` | C073 |
+| `server_model_metering_prices` | 内部机制 | SQL | `M/v2/server_models.py` | C074 |
+| `server_model_no_wire_receipts` | 内部机制 | SQL | `M/v2/server_model_balance.py` | C075 |
+| `server_model_profiles` | 内部机制 | SQL | `M/v2/server_models.py` | C076 |
+| `server_model_reservations` | 内部机制 | SQL | `M/v2/server_model_balance.py` | C077 |
+| `server_pairings` | 内部机制 | SQL | `M/v2/devices.py` | C078 |
+| `server_user_deletions` | 内部机制 | SQL | `M/v2/server_deletion.py` | C079 |
+| `server_users` | 内部机制 | SQL | `M/v2/server_users.py` | C080 |
+| `shared_extraction_operations` | 内部机制 | SQL | `M/v2/shared_extraction.py` | C081 |
+| `shared_invites` | 内部机制 | SQL | `M/v2/shared_projects.py` | C082 |
+| `shared_members` | 内部机制 | SQL | `M/v2/shared_projects.py` | C083 |
+| `shared_project_cancelled_operations` | 内部机制 | SQL | `M/v2/shared_projects.py` | C084 |
+| `shared_project_operations` | 内部机制 | SQL | `M/v2/shared_projects.py` | C085 |
+| `shared_projects` | 项目 / 场景 | SQL | `M/v2/shared_projects.py` | C086 |
+| `shared_turn_commands` | 内部机制 | SQL | `M/v2/conversation_shares.py` | C087 |
+| `shared_turns` | 对话 | SQL | `M/v2/conversation_shares.py` | C088 |
+| `source_egress_experience_policies` | 内部机制 | SQL | `M/source_egress.py` | C089 |
+| `source_egress_original_item_policies` | 内部机制 | SQL | `M/source_egress.py` | C090 |
+| `source_egress_original_source_policies` | 内部机制 | SQL | `M/source_egress.py` | C091 |
+| `source_egress_recognition_policies` | 内部机制 | SQL | `M/source_egress.py` | C092 |
+| `source_retrieval_index` | 内部机制 | SQL | `M/v2/overviews.py` | C093 |
+| `sources` | 原件 | JSON | `M/workspace_audio.py` | C094 |
+| `v2_activity` | 内部机制 | SQL | `M/v2/auto_forget.py` | C095 |
+| `v2_agent_lexicon_authorizations` | 内部机制 | SQL | `M/v2/agent_data_tools.py` | C096 |
+| `v2_agent_lexicon_operations` | 内部机制 | SQL | `M/v2/agent_data_tools.py` | C097 |
+| `v2_agent_lexicon_previews` | 内部机制 | SQL | `M/v2/agent_data_tools.py` | C098 |
+| `v2_agent_lexicon_reads` | 内部机制 | SQL | `M/v2/agent_data_tools.py` | C099 |
+| `v2_agent_skill_uses` | 内部机制 | SQL | `M/v2/skills/uses.py` | C100 |
+| `v2_angle_sections` | 内部机制 | SQL | `M/v2/material_angles.py` | C101 |
+| `v2_answer_outcomes` | 内部机制 | SQL | `M/v2/outcomes.py` | C102 |
+| `v2_asr_key_commands` | 内部机制 | SQL | `M/v2/asr_credentials.py` | C103 |
+| `v2_asr_shared_bindings` | 内部机制 | SQL | `M/v2/shared_asr.py` | C104 |
+| `v2_audit_object_proofs` | 内部机制 | SQL | `M/v2/audit_objects.py` | C105 |
+| `v2_automatic_constraint_admissions` | 内部机制 | SQL | `M/v2/automatic_constraints.py` | C106 |
+| `v2_automatic_inspiration_jobs` | 内部机制 | SQL | `M/v2/automatic_inspirations.py` | C107 |
+| `v2_automatic_inspiration_seen` | 内部机制 | SQL | `M/v2/automatic_inspirations.py` | C108 |
+| `v2_backup_import_commands` | 内部机制 | SQL | `M/v2/backup_transfers.py` | C109 |
+| `v2_backup_jobs` | 内部机制 | SQL | `M/v2/daily.py` | C110 |
+| `v2_backup_schedule_commands` | 内部机制 | SQL | `M/v2/backup_schedule.py` | C111 |
+| `v2_backup_settings` | 内部机制 | SQL | `M/v2/backup_schedule.py` | C112 |
+| `v2_candidate_fade` | 内部机制 | SQL | `M/v2/candidate_fade.py` | C113 |
+| `v2_candidate_hints` | 内部机制 | SQL | `M/v2/insight_generation.py` | C114 |
+| `v2_candidate_merges` | 内部机制 | SQL | `R/restructuring.py` | C115 |
+| `v2_citation_refs` | 内部机制 | SQL | `M/v2/citation_refs.py` | C116 |
+| `v2_comment_candidates` | 内部机制 | SQL | `M/v2/source_sections.py` | C117 |
+| `v2_comment_extract_inputs` | 内部机制 | SQL | `M/v2/source_sections.py` | C118 |
+| `v2_consolidation_inputs` | 内部机制 | SQL | `M/v2/consolidation.py` | C119 |
+| `v2_consolidation_jobs` | 内部机制 | SQL | `M/v2/consolidation.py` | C120 |
+| `v2_consolidation_runs` | 内部机制 | SQL | `M/v2/consolidation.py` | C121 |
+| `v2_constraint_scopes` | 内部机制 | SQL | `M/v2/project_constraints.py` | C122 |
+| `v2_context_feedback` | 内部机制 | SQL | `M/v2/context_feedback.py` | C123 |
+| `v2_conversation_share_archives` | 内部机制 | SQL | `M/v2/conversation_shares.py` | C124 |
+| `v2_correction_events` | 内部机制 | SQL | `R/correction_events.py` | C125 |
+| `v2_dates` | 内部机制 | SQL | `M/v2/nudges.py` | C126 |
+| `v2_document_filing_aux` | 内部机制 | SQL | `M/v2/document_filings.py` | C127 |
+| `v2_document_filings` | 内部机制 | SQL | `M/v2/document_filings.py` | C128 |
+| `v2_document_recall` | 内部机制 | SQL | `M/v2/auto_forget.py` | C129 · 待合并 |
+| `v2_embedding_index` | 内部机制 | SQL | `M/v2/_indexer/embedding.py` | C130 |
+| `v2_embedding_install` | 内部机制 | SQL | `M/v2/embedding_settings.py` | C131 |
+| `v2_embedding_mode` | 内部机制 | SQL | `M/v2/embedding_settings.py` | C132 |
+| `v2_experience_origins` | 内部机制 | SQL | `R/service.py` | C133 |
+| `v2_external_agent_bindings` | 内部机制 | SQL | `M/v2/external_agent_guard.py` | C134 |
+| `v2_external_agent_citations` | 内部机制 | SQL | `M/v2/external_context.py` | C135 |
+| `v2_external_agent_deliveries` | 内部机制 | SQL | `M/v2/external_context.py` | C136 |
+| `v2_external_agent_intakes` | 内部机制 | SQL | `M/v2/mcp_intake.py` | C137 |
+| `v2_external_agent_quota_<YYYYMMDD>` | 内部机制 | SQL | `M/v2/external_agent_guard.py` | C138 |
+| `v2_external_agent_reservations` | 内部机制 | SQL | `M/v2/external_agent_guard.py` | C139 |
+| `v2_external_agent_settings` | 内部机制 | SQL | `M/v2/external_agent_settings.py` | C140 |
+| `v2_external_agent_write_reservations` | 内部机制 | SQL | `M/v2/external_agent_guard.py` | C141 |
+| `v2_external_executor_plugins` | 内部机制 | SQL | `M/v2/external_executor_plugins.py` | C142 |
+| `v2_external_host_permissions` | 内部机制 | SQL | `M/v2/external_permissions.py` | C143 |
+| `v2_external_input_dependencies` | 内部机制 | SQL | `M/v2/mcp_intake.py` | C144 |
+| `v2_external_progress` | 内部机制 | SQL | `M/v2/external_progress.py` | C145 |
+| `v2_external_proxy_settings` | 内部机制 | SQL | `M/v2/external_proxy_settings.py` | C146 |
+| `v2_external_run_slots` | 内部机制 | SQL | `M/v2/external_runs.py` | C147 |
+| `v2_external_runs` | 内部机制 | SQL | `M/v2/external_runs.py` | C148 |
+| `v2_external_task_attachments` | 内部机制 | SQL | `M/v2/task_drafts.py` | C149 |
+| `v2_external_task_preparations` | 内部机制 | SQL | `M/v2/external_runner.py` | C150 |
+| `v2_external_watch` | 内部机制 | SQL | `M/v2/external_watch.py` | C151 |
+| `v2_extract_inputs` | 内部机制 | SQL | `M/v2/insight_generation.py` | C152 |
+| `v2_gap_dismissals` | 内部机制 | SQL | `M/v2/gaps.py` | C153 |
+| `v2_gaps` | 内部机制 | SQL | `M/v2/gaps.py` | C154 |
+| `v2_generation_fast_model` | 内部机制 | SQL | `M/model_config.py` | C155 |
+| `v2_image_groups` | 内部机制 | SQL | `M/workspace_items.py` | C156 |
+| `v2_image_read_bindings` | 内部机制 | SQL | `M/v2/image_read.py` | C157 |
+| `v2_image_reads` | 内部机制 | SQL | `M/v2/image_read.py` | C158 |
+| `v2_inbox_filings` | 内部机制 | SQL | `M/v2/inbox.py` | C159 |
+| `v2_insight_angles` | 内部机制 | SQL | `M/v2/material_angles.py` | C160 |
+| `v2_insight_evidence_support` | 内部机制 | SQL | `M/relations.py` | C161 |
+| `v2_insight_interference` | 内部机制 | SQL | `M/v2/interference.py` | C162 |
+| `v2_insight_links` | 内部机制 | SQL | `M/v2/links.py` | C163 |
+| `v2_insight_patterns` | 内部机制 | SQL | `M/v2/consolidation.py` | C164 |
+| `v2_insight_validity` | 内部机制 | SQL | `M/v2/insight_validity.py` | C165 · 待合并 |
+| `v2_inspiration_budget_rejections` | 内部机制 | SQL | `M/v2/inspiration_extraction.py` | C166 |
+| `v2_inspiration_details` | 内部机制 | SQL | `M/v2/inspiration_extraction.py` | C167 |
+| `v2_inspiration_inputs` | 内部机制 | SQL | `M/v2/inspiration_extraction.py` | C168 |
+| `v2_inspiration_settings` | 内部机制 | SQL | `M/v2/automatic_inspirations.py` | C169 |
+| `v2_learning_accumulation` | 内部机制 | SQL | `M/v2/learning_events.py` | C170 |
+| `v2_library_merge_operations` | 内部机制 | SQL | `M/v2/library_merge.py` | C171 |
+| `v2_link_discovery_runs` | 内部机制 | SQL | `M/v2/links.py` | C172 |
+| `v2_link_fetch_receipts` | 内部机制 | SQL | `M/workspace_intake.py` | C173 |
+| `v2_link_suggestions` | 内部机制 | SQL | `M/v2/links.py` | C174 |
+| `v2_material_analyses` | 内部机制 | SQL | `M/v2/material_analysis.py` | C175 |
+| `v2_material_analysis_publications` | 内部机制 | SQL | `M/v2/material_analysis.py` | C176 |
+| `v2_material_candidate_evidence` | 内部机制 | SQL | `M/v2/insight_generation.py` | C177 |
+| `v2_material_extract_budgets` | 内部机制 | SQL | `M/v2/insight_generation.py` | C178 |
+| `v2_material_fields` | 内部机制 | SQL | `M/v2/material_angles.py` | C179 |
+| `v2_material_logical_scope_document` | 内部机制 | SQL | `M/v2/material_logical_scope.py` | C180 |
+| `v2_material_logical_scope_original_source` | 内部机制 | SQL | `M/v2/material_logical_scope.py` | C181 |
+| `v2_material_logical_scope_workspace_item` | 内部机制 | SQL | `M/v2/material_logical_scope.py` | C182 |
+| `v2_memory_turn_keys` | 内部机制 | SQL | `M/kernel/memory_turn.py` | C183 |
+| `v2_model_prices` | 内部机制 | SQL | `M/model_config.py` | C184 |
+| `v2_model_trials` | 内部机制 | SQL | `M/v2/model_trials.py` | C185 |
+| `v2_model_wire_prices` | 内部机制 | SQL | `M/model_costs.py` | C186 |
+| `v2_model_wire_shared_costs` | 内部机制 | SQL | `M/model_costs.py` | C187 |
+| `v2_native_mcp_configuration` | 内部机制 | SQL | `M/v2/native_mcp_credentials.py` | C188 |
+| `v2_native_mcp_device_scopes` | 内部机制 | SQL | `M/v2/native_mcp_credentials.py` | C189 |
+| `v2_native_mcp_human_review_nonces` | 内部机制 | SQL | `M/v2/native_mcp_human.py` | C190 |
+| `v2_native_mcp_memory_preferences` | 内部机制 | SQL | `M/v2/native_mcp_routes.py` | C191 |
+| `v2_native_mcp_oauth_clients` | 内部机制 | SQL | `M/v2/native_mcp_auth.py` | C192 |
+| `v2_native_mcp_oauth_codes` | 内部机制 | SQL | `M/v2/native_mcp_auth.py` | C193 |
+| `v2_native_mcp_oauth_families` | 内部机制 | SQL | `M/v2/native_mcp_auth.py` | C194 |
+| `v2_native_mcp_oauth_pending` | 内部机制 | SQL | `M/v2/native_mcp_auth.py` | C195 |
+| `v2_native_mcp_oauth_refresh` | 内部机制 | SQL | `M/v2/native_mcp_auth.py` | C196 |
+| `v2_nudge_settings` | 内部机制 | SQL | `M/v2/nudges.py` | C197 |
+| `v2_nudges` | 内部机制 | SQL | `M/v2/nudges.py` | C198 |
+| `v2_original_sections` | 内部机制 | SQL | `M/v2/source_sections.py` | C199 |
+| `v2_outcome_ack` | 内部机制 | SQL | `M/v2/outcome_freshness.py` | C200 |
+| `v2_outcome_corrections` | 内部机制 | SQL | `M/v2/outcome_corrections.py` | C201 |
+| `v2_outcome_fresh` | 内部机制 | SQL | `M/v2/outcome_freshness.py` | C202 |
+| `v2_outcome_inputs` | 内部机制 | SQL | `M/v2/outcome_freshness.py` | C203 |
+| `v2_outcome_lineage` | 内部机制 | SQL | `M/v2/outcomes.py` | C204 |
+| `v2_outcome_restorations` | 内部机制 | SQL | `M/v2/outcomes.py` | C205 |
+| `v2_outcome_update_keys` | 内部机制 | SQL | `M/v2/outcome_freshness.py` | C206 |
+| `v2_outcome_update_preparations` | 内部机制 | SQL | `M/v2/outcome_freshness.py` | C207 |
+| `v2_place_corrections` | 内部机制 | SQL | `M/v2/placement.py` | C208 |
+| `v2_place_examples` | 内部机制 | SQL | `M/v2/placement.py` | C209 |
+| `v2_place_hints` | 内部机制 | SQL | `M/v2/placement.py` | C210 |
+| `v2_place_hints_candidate` | 内部机制 | SQL | `M/v2/workbench.py` | C211 |
+| `v2_place_inputs` | 内部机制 | SQL | `M/v2/workbench.py` | C212 |
+| `v2_privacy_state` | 内部机制 | SQL | `M/privacy_policy.py` | C213 |
+| `v2_private_scopes` | 内部机制 | SQL | `M/privacy_policy.py` | C214 |
+| `v2_profile_blocks` | 内部机制 | SQL | `M/v2/profile.py` | C215 |
+| `v2_project_angle_proposals` | 内部机制 | SQL | `M/v2/project_angles.py` | C216 |
+| `v2_project_angles` | 项目 / 场景 | SQL | `M/v2/project_angles.py` | C217 |
+| `v2_project_constraint_admission` | 内部机制 | SQL | `M/v2/project_constraint_input.py` | C218 |
+| `v2_projects` | 项目 / 场景 | SQL | `M/v2/projects.py` | C219 |
+| `v2_provider_connection_operations` | 内部机制 | SQL | `src/backend/providers.py` | C220 |
+| `v2_provider_connection_uses` | 内部机制 | SQL | `M/provider_connection_config.py` | C221 |
+| `v2_provider_connections` | 内部机制 | SQL | `src/backend/providers.py` | C222 |
+| `v2_provider_store_settings` | 内部机制 | SQL | `M/v2/provider_store_settings.py` | C223 |
+| `v2_purpose_checks` | 内部机制 | SQL | `M/v2/purpose_samples.py` | C224 · 待合并 |
+| `v2_reminder_bindings` | 内部机制 | SQL | `M/v2/reminder_center.py` | C225 |
+| `v2_reminder_operations` | 内部机制 | SQL | `M/v2/reminder_center.py` | C226 |
+| `v2_reminders` | 内部机制 | SQL | `M/v2/reminders.py` | C227 |
+| `v2_research_source_reads` | 内部机制 | SQL | `M/v2/shared_task_reads.py` | C228 |
+| `v2_route_correction_operations` | 内部机制 | SQL | `M/v2/route_corrections.py` | C229 · 待合并 |
+| `v2_route_correction_reuses` | 内部机制 | SQL | `M/v2/route_corrections.py` | C230 |
+| `v2_route_corrections` | 内部机制 | SQL | `M/v2/route_corrections.py` | C231 |
+| `v2_route_examples` | 内部机制 | SQL | `M/v2/route_corrections.py` | C232 · 待合并 |
+| `v2_route_turn_keys` | 内部机制 | SQL | `M/v2/route.py` | C233 |
+| `v2_scene_assignments_candidate` | 内部机制 | SQL | `M/v2/inspiration_extraction.py` | C234 |
+| `v2_scene_assignments_document` | 内部机制 | SQL | `M/v2/placement.py` | C235 |
+| `v2_scene_assignments_item` | 内部机制 | SQL | `M/v2/projects.py` | C236 |
+| `v2_scene_assignments_recognition` | 内部机制 | SQL | `M/v2/projects.py` | C237 |
+| `v2_scope_overviews` | 内部机制 | SQL | `M/v2/overviews.py` | C238 |
+| `v2_share_captures` | 内部机制 | SQL | `M/v2/share_capture.py` | C239 |
+| `v2_shared_activity` | 内部机制 | SQL | `M/v2/shared_extraction.py` | C240 |
+| `v2_shared_auxiliary_admissions` | 内部机制 | SQL | `M/v2/shared_auxiliary.py` | C241 |
+| `v2_shared_backup_commands` | 内部机制 | SQL | `M/v2/shared_backup.py` | C242 |
+| `v2_shared_backup_project_imports` | 内部机制 | SQL | `M/v2/shared_backup_import.py` | C243 |
+| `v2_shared_backup_project_objects` | 内部机制 | SQL | `M/v2/shared_backup_import.py` | C244 |
+| `v2_shared_daily_runs` | 内部机制 | SQL | `M/v2/shared_daily.py` | C245 |
+| `v2_shared_document_filings` | 内部机制 | SQL | `M/v2/shared_document_filing.py` | C246 |
+| `v2_shared_document_imports` | 内部机制 | SQL | `M/v2/shared_document_filing.py` | C247 |
+| `v2_shared_extraction_commands` | 内部机制 | SQL | `M/v2/shared_extraction.py` | C248 |
+| `v2_shared_extraction_materials` | 内部机制 | SQL | `M/v2/shared_extraction.py` | C249 |
+| `v2_shared_extraction_previews` | 内部机制 | SQL | `M/v2/shared_extraction.py` | C250 |
+| `v2_shared_extractions` | 内部机制 | SQL | `M/v2/shared_extraction.py` | C251 |
+| `v2_shared_insight_merge_operations` | 内部机制 | SQL | `M/v2/shared_insight_merge.py` | C252 |
+| `v2_shared_insight_merge_privacy` | 内部机制 | SQL | `M/v2/shared_insight_merge.py` | C253 |
+| `v2_shared_intake_commands` | 内部机制 | SQL | `M/v2/shared_intake.py` | C254 |
+| `v2_shared_mcp_intake_operations` | 内部机制 | SQL | `M/v2/shared_mcp_intake.py` | C255 |
+| `v2_shared_mcp_usage` | 内部机制 | SQL | `M/v2/shared_mcp_usage.py` | C256 |
+| `v2_shared_organize_results` | 内部机制 | SQL | `M/v2/shared_organize.py` | C257 |
+| `v2_shared_root` | 内部机制 | SQL | `M/v2/shared_runtime.py` | C258 |
+| `v2_shared_writes` | 内部机制 | SQL | `M/v2/shared_runtime.py` | C259 |
+| `v2_signal_decisions` | 内部机制 | SQL | `M/v2/signal_reviews.py` | C260 |
+| `v2_signal_reviews` | 内部机制 | SQL | `M/v2/signal_reviews.py` | C261 |
+| `v2_signal_rollups` | 内部机制 | SQL | `M/v2/signals.py` | C262 |
+| `v2_signal_settings` | 内部机制 | SQL | `M/v2/signals.py` | C263 |
+| `v2_signals` | 内部机制 | SQL | `M/v2/signals.py` | C264 |
+| `v2_situation_observations` | 内部机制 | SQL | `M/v2/situation_packs.py` | C265 |
+| `v2_situation_packs` | 内部机制 | SQL | `M/v2/situation_packs.py` | C266 |
+| `v2_skill_export_preferences` | 内部机制 | SQL | `M/v2/skill_exports.py` | C267 |
+| `v2_skill_exports` | 内部机制 | SQL | `M/v2/skill_exports.py` | C268 · 待合并 |
+| `v2_skill_imports` | 内部机制 | SQL | `M/v2/skills/imports.py` | C269 |
+| `v2_skill_publications` | 内部机制 | SQL | `M/v2/skills/publications.py` | C270 |
+| `v2_skill_sync_preferences` | 内部机制 | SQL | `M/v2/skills/preferences.py` | C271 |
+| `v2_skill_sync_states` | 内部机制 | SQL | `M/v2/skills/sync.py` | C272 |
+| `v2_steer_learning_candidate_sources` | 内部机制 | SQL | `M/v2/steer_learning_sources.py` | C273 |
+| `v2_steer_learning_consumed` | 内部机制 | SQL | `M/v2/steer_learning.py` | C274 |
+| `v2_steer_learning_errors` | 内部机制 | SQL | `M/v2/steer_learning.py` | C275 |
+| `v2_steer_learning_event_errors` | 内部机制 | SQL | `M/v2/steer_learning.py` | C276 |
+| `v2_steer_learning_inputs` | 内部机制 | SQL | `M/v2/steer_learning_sources.py` | C277 |
+| `v2_steer_learning_recognition_sources` | 内部机制 | SQL | `M/v2/steer_learning_sources.py` | C278 |
+| `v2_style_blocks` | 内部机制 | SQL | `M/v2/style_context.py` | C279 |
+| `v2_subscription_installation` | 内部机制 | SQL | `M/chatgpt_subscription.py` | C280 |
+| `v2_subscription_profiles` | 内部机制 | SQL | `M/chatgpt_subscription.py` | C281 |
+| `v2_subscription_refresh` | 内部机制 | SQL | `M/chatgpt_subscription.py` | C282 |
+| `v2_subscription_selection` | 内部机制 | SQL | `M/model_config.py` | C283 |
+| `v2_task_divisions` | 内部机制 | SQL | `M/v2/task_divisions.py` | C284 |
+| `v2_task_draft_operations` | 内部机制 | SQL | `M/v2/task_drafts.py` | C285 |
+| `v2_task_executions` | 内部机制 | SQL | `M/v2/external_task_do.py` | C286 · 待合并 |
+| `v2_task_methods` | 内部机制 | SQL | `M/v2/method_context.py` | C287 |
+| `v2_task_profiles` | 内部机制 | SQL | `M/v2/profile.py` | C288 |
+| `v2_task_styles` | 内部机制 | SQL | `M/v2/style_context.py` | C289 |
+| `v2_task_web_sources` | 内部机制 | SQL | `M/v2/task_web_evidence.py` | C290 |
+| `v2_thread_message_heads` | 内部机制 | SQL | `M/v2/turn_message_order.py` | C291 |
+| `v2_threads` | 对话 | SQL | `M/v2/multipart.py` | C292 · 待合并 |
+| `v2_todo_state` | 内部机制 | SQL | `M/v2/todos.py` | C293 |
+| `v2_topic_groups` | 内部机制 | SQL | `M/v2/topic_groups.py` | C294 |
+| `v2_transcript_correction_episodes` | 内部机制 | SQL | `M/v2/transcript_correction.py` | C295 |
+| `v2_transcript_correction_publications` | 内部机制 | SQL | `M/v2/transcript_correction.py` | C296 |
+| `v2_transcript_corrections` | 内部机制 | SQL | `M/v2/transcript_correction.py` | C297 |
+| `v2_turn_frames` | 内部机制 | SQL | `M/v2/turn_frames.py` | C298 |
+| `v2_turn_learning_terminals` | 内部机制 | SQL | `M/v2/steer_learning.py` | C299 |
+| `v2_turn_message_acceptances` | 内部机制 | SQL | `M/v2/turn_message_order.py` | C300 |
+| `v2_turn_message_order` | 内部机制 | SQL | `M/v2/turn_message_order.py` | C301 |
+| `v2_turn_requests` | 内部机制 | SQL | `M/v2/turn_execution.py` | C302 |
+| `v2_turn_steer_feedback` | 内部机制 | SQL | `M/v2/steer_learning.py` | C303 |
+| `v2_turn_streams` | 内部机制 | SQL | `M/v2/steer.py` | C304 · 待合并 |
+| `v2_turn_timings` | 内部机制 | SQL | `M/v2/turn_timings.py` | C305 |
+| `v2_turns` | 对话 | SQL | `M/v2/external_task_do.py` | C306 · 待合并 |
+| `v2_usage_document` | 内部机制 | SQL | `M/v2/bookshelf.py` | C307 · 待合并 |
+| `v2_usage_insight` | 内部机制 | SQL | `M/v2/skills/uses.py` | C308 · 待合并 |
+| `v2_usage_inspiration` | 内部机制 | SQL | `B/memory_sidecars.py` | C309 |
+| `v2_verifications` | 内部机制 | SQL | `M/v2/layers.py` | C310 |
+| `v2_vision_mode` | 内部机制 | SQL | `M/model_config.py` | C311 |
+| `v2_workbench_item_states` | 内部机制 | SQL | `M/v2/workbench.py` | C312 · 待合并 |
+| `v2_workbench_shared_remember_commands` | 内部机制 | SQL | `M/v2/shared_workbench_remember.py` | C313 |
+| `v2_workbench_shared_remember_turns` | 内部机制 | SQL | `M/v2/shared_workbench_remember.py` | C314 |
+| `workbench_asr_bindings` | 内部机制 | JSON / SQL | `M/workspace_audio.py` | C315 |
+| `workspace_ask_receipts` | 内部机制 | SQL | `M/workspace_query.py` | C316 |
+| `workspace_confirmation_operations` | 内部机制 | SQL | `M/workspace_confirmation.py` | C317 |
+| `workspace_items` | 原件 | SQL | `M/workspace_confirmation.py` | C318 · 待合并 |
+| `workspace_organize_inputs` | 内部机制 | SQL | `M/v2/organize_turns.py` | C319 |
+| `workspace_organize_steps` | 内部机制 | SQL | `M/v2/organize_turns.py` | C320 |
+
+### 表二　任务在不同模块中的含义
+
+| 内部用法 | 所指对象 | 用户在哪里看见 | 与其他对象的关系及依据 |
+|---|---|---|---|
+| `recognition_tasks` | 项目内一次工作的持久记录，关联输入、状态和结果。重组认识的任务产出待审核提议 | 用户看到工作进度，完成后按任务种类定位文档或提议 | 调度可以把执行交给 Turn。状态接口校验归属后分别返回文档标识或 `proposal_id`。[任务状态](src/backend/memory_app/task_status.py)、[任务调度](src/backend/memory_app/turn_dispatch.py) |
+| 内核 Turn | 一次受理的执行请求及其事件序列，按 `turn_id` 关联输入、执行状态和结果 | 用户看到对话中的进度与回执 | 一个项目任务可以引用其内核轮次。内核把请求与有序事件存入 `ai_turns`、`ai_turn_events`。[执行存储](src/core/ai_kernel/sqlite_store.py) |
+| 工作台轮次 | `v2_threads` 保存线程，`v2_turns` 保存线程中的每轮输入、意图和回执 | 从工作台打开历史对话和回执 | 记住、问和干活共用这层可见记录。一条多意图输入可产生父轮次和子轮次。项目和线程归属共同限制读取。[工作台](src/backend/memory_app/v2/workbench.py)、[多意图处理](src/backend/memory_app/v2/multipart.py) |
+| Job 列表 | 结合原件处理、干活轮次、项目任务、自动灵感、备份失败和整理作业生成的进度列表 | 用户通过全局进度面板查看状态，按列表项打开相关位置 | 条目分别来自 `workspace_items`、`v2_turns`、`recognition_tasks`、`v2_consolidation_jobs` 和对应服务的读接口。每类条目按原记录生成跳转目标。[工作进度](src/backend/memory_app/v2/jobs.py) |
+| 服务器 Job | 调度器在账号队列中等待或运行的一次操作，占用相应的资源名额 | 用户通过执行进度或管理页了解状态 | 接收、图像处理或日常整理都可以通过调度器取得名额。调度器管理队列和执行时机，业务结果由提交操作的模块保存。[服务器调度](src/backend/memory_app/server_jobs.py) |
+| todo | 当前整理稿中的一条待办，完成状态保存在 `v2_todo_state` | 用户在伙伴的安排页查看待办并勾选完成 | 待办有文稿来源，完成状态可独立更新。[待办服务](src/backend/memory_app/v2/todos.py)、[伙伴页](src/frontend/src/features/companion/CompanionPage.jsx) |
+| 外部任务 | 委托外部执行者运行的工作。`v2_external_runs` 记录运行状态，`v2_external_run_slots` 管理执行名额 | 工作台可查看执行进度、回执和交回的草稿 | 操作人的执行权限与成果写回分别校验，成果只作为草稿。保存在执行目录的任务说明属于交给执行者的输入。[运行记录](src/backend/memory_app/v2/external_runs.py)、[执行目录](src/backend/memory_app/v2/external_workspace.py) |
+| 共享项目任务 | 发起者在个人执行记录中引用允许使用的共享材料 | 成员按角色查看共享材料。发起者在自己的工作台读取本轮回执与个人成果草稿 | 读取成果时核对账户、项目及文档归属。重做时重新核对范围和修订。[材料绑定](src/backend/memory_app/v2/shared_task_materials.py)、[成果读取](src/backend/memory_app/v2/shared_task_outcome_read.py) |
+| 干活执行记录 | `v2_task_executions` 绑定一项工作的冻结请求、执行归属和下游读取条件 | 工作台通过本轮回执展示执行与交付状态 | 本地分工和外部执行均可引用这项绑定；运行记录与最终整理稿有各自的权威存储。[执行记录](src/backend/memory_app/v2/task_do.py)、[外部任务](src/backend/memory_app/v2/external_task_do.py) |
+| 分工样例 | `v2_task_divisions` 在完成时保存步骤、结果和来源轮次，可供后续同类工作参考 | 干活页显示本轮分工的进度，用户也可以载入样例、调整后重做 | 运行时显示的步骤取自本轮 `task.division`。重用样例会为新工作建立独立执行记录。[样例存储](src/backend/memory_app/v2/task_divisions.py)、[分工界面](src/frontend/src/features/workbench/TaskDivision.jsx) |
+| 多智能体组织执行 | 协调器按分工和能力范围派发执行许可，跟踪组织执行与各项派发记录 | 用户通过工作台查看任务进度和最终成果 | 一次执行可包含多个参与者。`draft_create_only` 在冻结的能力范围内可直接建立草稿，其他写能力遵循对应审批规则。[组织执行](src/backend/memory_app/kernel/agent_organization_runtime.py) |
+| 日常维护任务 | `DailyJobs` 负责按触发条件安排整理、检查点等后台工作 | 用户在整理结果、待确认认识或管理状态中看到影响 | 服务器形态下可以借用所属账号的 Job 名额。每个维护方法负责自己的业务写入。[维护调度](src/backend/memory_app/v2/daily.py) |
+| 设备系统调度 | Windows 通过计划任务在登录和每隔 30 分钟运行同步程序。Android 通过 WorkManager 周期检查周回顾 | 电脑端表现为受管技能目录更新，手机端按周回顾状态显示提醒 | 操作系统提供启动时机，同步程序和移动端分别读取服务器已有事实。[电脑端调度](apps/sync/incremind_sync/tasks.py)、[手机端调度](apps/mobile/app/src/main/java/app/incremind/mobile/WeeklyReviewWorker.kt) |
+
 ## 3. 代码位置与依赖
 
-```
-src/core/                         领域与存储；不依赖 backend
-src/backend/memory_app/           产品应用层（ASGI 入口：backend.memory_app.app:app）
-  workspace_*.py                  投入 / 审核 / 入库 / 问答领域服务（复用）
-  source_egress.py                外发授权（改为：默认允许，私密除外）
-  recall_preferences.py           召回偏好（新增 forgotten）
-  v2/                             新产品接口（本轮新建，只有这一处）
-    __init__.py                   install_v2_routes(application, *, runtime_root, records, models, documents, service, workspace)
-    privacy.py                    唯一外发判断：allow_remote + 私密项目（v2 代码只经它判断）
-    projects.py                   v2_projects、场景、场景归属
-    intent.py                     parse_scope_tag、route_intent 纯函数
-    layers.py                     summary_of / facts_of、核对状态
-    auto_confirm.py               处理 → 自动入库
-    insight_generation.py         入库后生成 2–3 条短认识（待确认）
-    insights.py                   resolve_insight（候选 id → 认识 id）、insight_view
-    ladder.py                     逐层下钻召回 plan_ladder
-    workbench.py                  线程与轮次：记住 / 灵感 / 问 / 干活
-    library.py                    四层读模型、下钻、动作
-    settings.py                   模型与隐私门面
-    jobs.py                       托盘汇总、周统计
-src/backend/recognition/          认识领域（复用）
-src/backend/api/                  旧 OS 应用（约 700 条路由），等价核对后逐步删除；新代码不得加在这里
-src/frontend/src/
-  styles.css                      唯一 token 来源
-  shared/ui/                      新组件（见 DESIGN.md 第 7 节）
-  features/workbench/             新工作台
-  features/library/               新资料库
-  features/settings/              新设置
-  features/companion/             伙伴页（重做界面，复用 companionApi）
-  features/{workspace,recognition,intake,rebuild}/   旧代码，阶段 7 删除
-```
+| 位置 | 当前职责与入口 |
+| --- | --- |
+| `src/core/` | 领域与存储。`document_engine` 管理文稿及修订，`storage_provider` 提供事务，`ai_kernel` 保存执行事实 |
+| `src/backend/memory_app/app.py` | 产品组合入口。`create_app` 装配当前用户的领域和接口，`create_server_app` 构造服务器分发入口 |
+| `src/backend/memory_app/workspace.py` | `install_workspace_routes` 构造 `WorkspaceDomains`，共享投入、审核、确认和问答实例 |
+| `src/backend/memory_app/workspace_*.py` | 原件、整理、审核、入库和问答的领域服务 |
+| `src/backend/memory_app/source_egress.py` | 来源身份、修订、私密继承和发送前后复验 |
+| `src/backend/memory_app/model_config.py` | 模型配置门面与实际模型发送编排，复用 `backend/shared/llm` 网关 |
+| `src/backend/memory_app/server_runtime.py` | 服务器用户分发、用户应用池和资源装配 |
+| `src/backend/memory_app/kernel/` | 产品使用执行内核的装配与适配入口 |
+| `src/backend/memory_app/v2/__init__.py` | `install_v2_routes` 装配产品接口，并接收已有领域实例 |
+| `src/backend/memory_app/v2/privacy.py` | 项目私密与外发判断。`external_egress_allowed` 组合外部 agent 总开关、客户端开关和项目私密资格 |
+| `src/backend/memory_app/v2/projects.py`、`intent.py`、`route.py` | 项目与场景旁路、范围标签、规则意图与受管模型路由 |
+| `src/backend/memory_app/v2/workbench.py`、`turn_execution.py`、`workbench_transport.py` | 工作台路由、轮次执行与 JSON/SSE 交付 |
+| `src/backend/memory_app/v2/library.py`、`settings.py`、`jobs.py` | 四层资料读写、设置门面、进度托盘 |
+| `src/backend/memory_app/v2/skill_exports.py`、`skill_export_routes.py`、`skill_package.py` | 已有技能草稿、显式审阅、打包与导出 |
+| `src/backend/memory_app/v2/policies/` | 带版本的纯函数策略，登记与当前版本选择集中在 `__init__.py` |
+| `src/backend/recognition/` | 候选、认识及其来源资格的领域服务 |
+| `src/backend/api/` | 仍被生产组合挂载的旧应用路由。K0 结构审计计到 648 处字面路径装饰器，逐族调用者清理由阶段 K 执行 |
+| `src/frontend/src/AppRouter.jsx`、`App.jsx` | 当前导航、项目范围、页面分发及旧链接映射 |
+| `src/frontend/src/styles.css`、`shared/ui/`、`shared/api/`、`shared/lib/` | 统一视觉 token、共享组件、接口客户端与界面公共能力 |
+| `src/frontend/src/features/workbench/`、`library/`、`settings/`、`companion/` | 工作台、资料库、设置和伙伴界面 |
+| `src/frontend/src/features/capture/`、`conversation-shares/`、`externalAgent/`、`security/`、`shared-projects/` | 分享接收、对话分享、外部 agent、身份门禁与共享项目界面 |
+| `src/frontend/src/features/rebuild/` | 仍有调用者的旧接口适配和共用功能，K5 按实际用途迁移 |
 
-- `install_v2_routes` 在 `memory_app/app.py:create_app` 中、`install_workspace_routes` 之后调用。v2 需要的 `WorkspaceItems`、`WorkspaceIntake`、`WorkspaceReview`、`WorkspaceQuery` 实例由 `install_workspace_routes` 返回，放在一个 `WorkspaceDomains` 对象里传给 v2，**不要重复构造**，因为问答预览表和锁按实例独占。
-- v2 只在 `documents.namespace_id == "default"` 时安装。否则记录日志并跳过，旧接口不受影响。
+- `create_app` 先取得现有应用，再依次安装认识路由、工作区域路由和 v2 路由。`application.state.workspace_domains` 保存同一份 `WorkspaceDomains`，包含 `items`、`intake`、`review`、`query`、`confirmations`、`legacy_reviews`。v2 复用这些实例，问答预览表和锁按应用实例隔离。
+- `install_v2_routes` 先安装设备接口，然后检查 `documents.namespace_id`。默认文档空间继续装配其他 v2 接口，其他文档空间记录跳过日志。工作区的兼容接口由原装配入口保留。
+- 生产的 `_legacy_application` 挂载全部旧路由。服务器的用户子应用同样经过 `create_app`，共享这一组合方式。
+- 依赖约束以 `.importlinter` 为准。`core` 与策略的向下依赖已经有契约；K0 的执行结果为 10 条通过、3 条违规，修复由 K1 跟踪。阶段 K 的三档依赖和分包由 K4、K8 依计划处理。
 
 ## 4. 关键规则（实现必须满足）
 
@@ -220,8 +564,8 @@ src/frontend/src/
 - 长资料按块建索引，块的检索文本带本资料标题和摘要作前缀；命中后仍映射回原资料，阶梯与引用契约不变（T12.1）。
 - 阶梯召回跳过与已选材料高度重复的条目，refutes 配对与同一资料上下层除外（T12.2）。
 - 项目与场景概览（`v2_scope_overviews`）只做导航，不作为引用对象（T12.3）；已确认画像固定放在提示词开头，模型不能写画像（T12.4）。
-- 新候选标出"重复/可能取代"，只提示不自动执行（T12.5）；认识有效时间段（`v2_insight_validity`）支持"当时怎么认为"（T12.6）。
-- 每日整理在固定 24 小时之外，可按项目内积累的纠正提前触发，也可以在资料库手动运行一次（T12.7）；覆盖度不足时先列出缺口再定向下钻（T12.8）。
+- 新候选标出"重复/可能取代"，只提示不自动执行（T12.5）。问以前或当时且没有具体日期时，可引用已确认的历史认识，并在回答中标明有效时间段（T12.6，`v2_insight_validity`）。
+- 每个项目每天可运行一次每日整理。定时、按纠正积累提前触发与资料库手动触发共用本项目当天的额度（T12.7，2026-11-14 用户决定）。覆盖度不足时先列出缺口再定向下钻（T12.8）。
 - 不引入：自动删除记忆、自动改写已有认识、模型自行编辑长期记忆。
 - 2026-10-03 设计调整（见 §0、§7）：决策点收进带版本的策略（T12.11）；场景带项目层（T12.12）；新候选对照已有认识提炼（T12.5）；材料归属建议与跨项目移动（T12.13）；按情境补全方法（T12.14）；每日整理以纠正为主要输入（T12.7）。
 - 2026-10-04 增补：收件箱里的灵感参与各项目的问和干活，想点子时多取（T12.16）；当前项目问不到而别的项目明显相关时，回执提示去那里问，不自动跨项目查（T12.17）。
@@ -256,7 +600,7 @@ src/frontend/src/
   - `PATCH /api/v2/settings/embedding-mode` `{"mode":"local|remote","images"?:bool,"expected_revision":int}`，独立旁路 `v2_embedding_mode/default`，修订冲突 409；没有存过模式时，已有可用的外接向量配置就按外接，否则按本机。
   - `POST /api/v2/settings/embedding/install` `{"expected_revision":int}` → 202，后台下载到数据根 `data/models/`（server 形态为 `<服务器根>/server/models/`，只有管理员能装）。
   - 读模型 `model.embedding` 增加 `"mode","mode_revision","images","local":{"model","dims","status":"missing|installing|ready|failed","progress":{"done","total"}|null,"index":{"done","total"}|null}`。
-- T15.9 搜索沿上述 model.search 公共配置，默认 enabled/allow_remote 均为 false；配置和密钥仍走原模型用途 owner。只有本地证据不够且问题具有时效时，经原辅助 web.search Turn 搜一次，私密项目不搜，写搜索用途回执；仅被回答引用的结果通过原资料事务入库。完整工厂与真实搜索验收状态见 Q65。
+- 联网搜索（T15.9，2026-11-14 用户决定）。回答和干活先查本地资料，资料不足时可复用辅助 `web.search` Turn。搜索用途须已配置、启用且允许外发，私密项目禁止联网。每次搜索写用途回执，实际引用的网页标出网址并经原资料事务入库。该用途的 `enabled` 和 `allow_remote` 默认关闭。新问答及普通与共享干活冻结 `search@2`，按各自任务保存的版本复验本地证据。干活为新稿发送原任务文字进行搜索，来源须与该任务的原生子轮次、成功结算回执及最终采用的条目对应。共享干活沿操作者现有权限复核，原件与文稿在同一事务提交，网址经原成果及回执回读。真实网页样本见 Q65 场次四乙。
 - 模型编辑继续使用现有的 `GET/PUT /api/recognition/settings`、`PUT /api/recognition/settings/generation-mode`、`POST /api/recognition/settings/test`。
 - T15.2平台密钥工厂保持Windows DPAPI与原位置；非Windows使用部署主密钥加密的用户根`secrets.json`。主密钥缺失、解密失败、文件不合规或存储不可用经既有`{"detail":安全码}`返回503，不返回密钥、路径或提供方错误正文；请求字段与成功响应保持。
 
@@ -315,6 +659,7 @@ M4.1：取消调用方不会取消已经开始的同步刷新，应用关闭通�
 - `POST /api/v2/workbench/turns/{turn_id}/steer` `{"project_id","text"}` → `{"steer_id","state":"queued"}`（T13.6 中途插话）：只对进行中的问和干活；带 `Idempotency-Key`，文字 1–2000 字；Turn 已结束返回 409 `turn_finished`，超过 5 次返回 409 `steer_limit`。Turn 增加 `steers: [{id,text,at,state:queued|applied|unapplied,applied_to:{part,step}}]`；SSE 在原连接上增加 `steer` `{id,state}` 与 `reset` `{part}`（问重新生成时清掉临时增量）。插话在下一个步骤边界读取，不解析标签，范围、私密和外发沿用该 Turn 冻结的设置。
 - `POST /api/v2/workbench/turns/{turn_id}/stop` `{"project_id"}` → 202 `{"state"}`（T14.11）：问保存部分回答，状态为 `stopped`；干活保留已完成的工作项；之后沿用 T14.5 的"继续"。重复调用返回同一结果，已结束的轮返回 409 `turn_finished`。
 - 所有响应带 `X-Request-Id`，与日志行对应（T14.12）。
+- 系统生成的内部任务编号沿用带类型前缀的 UUID。任务工具按完整编号引用目标，外部输入中的银行卡号和密钥继续按既有安全规则拦截（2026-11-14 答卷第 10 题）。
 - `POST /api/v2/workbench/turns` 增加可选 `continue_from`（T13.7）：成果的 document_id，指定接着写哪篇；`context_ids`（可选，T13.9）："更新"时指定的上下文对象。干活回执增加 `continues: {document_id, version}|null`、`changes: [{path, kind: added|updated}]`、`fallback_new: bool`（T13.7）。
 - 问的回执增加 `elsewhere: {project_id, scene|null}|null`（T12.17）；引用的 `layer` 可为 `inspiration`，`layers` 增加 `inspiration`（T12.16）。记住的回执在你定的提醒时增加 `remind: {reminder_id, at}`（T15.10）。
 - `GET /api/v2/workbench/threads?project_id=` → `{"items":[{"id","title","updated_at"}]}`
@@ -401,13 +746,21 @@ Insight 的结构（id 可以是候选 id 或认识 id，一律经 `resolve_insi
 - server要求Bearer；无钥匙只开放有限GET/HEAD根页、配对页、经原静态路径校验的构建文件，健康仅固定status，兑换仅精确POST。所有写入仍检查同源；docs/openapi/未知SPA和业务接口无公开例外。
 - ASR沿原15秒单次票据，server增加transport=subprotocol和protocol=chriptmas-asr；WebSocket携公共协议及chriptmas-asr-ticket.<票据>，只回选公共协议，绑定当前用户/设备，拒绝凭据query与异源；desktop原query票据不变。
 
-## 6. 收敛目标（阶段 7 完成后）
+## 6. 维护收敛现状
 
-- 投入链路从 5 条收成 1 条，审核从 4 条收成 1 条，问答从 6 条收成 1 条。
-- 模型设置从 10 套收成 1 个门面。
-- "任务"只保留一种含义。
-- `memory_app` 与 `api` 之间没有循环导入，`.importlinter` 约束覆盖 `memory_app`。
-- 前端只剩三页加伙伴页，以及 `shared/ui`。
+下表记录结构审计的基线和当前度量。
+
+| 范围 | 当前事实 | 对应任务 |
+| --- | --- | --- |
+| 产品入口 | 工作台、资料库、设置共用当前 Shell，伙伴页从头像进入；实现还包含分享、身份和共享项目等功能目录 | K5 按调用关系迁移旧适配 |
+| 投入、审核、问答 | v2 复用 `WorkspaceDomains` 的领域实例，旧兼容路由仍在生产应用中挂载 | K5、K6 逐处登记前端调用及旧路由族的调用者 |
+| 旧接口与前端适配 | 结构预算基线为旧路由 648 处、前端旧接口引用 117 处，分布在 10 个文件，`features/rebuild` 仍有 15 个文件 | K5 迁移适配；K6 按问卷答复处理没有调用者的路由族 |
+| 模型配置 | `ModelConfiguration` 是产品配置门面，底层复用既有网关，兼容模型接口仍由旧路由提供 | K5 核对字段和错误码后收口已有对应的调用 |
+| 内部任务名称 | `recognition_tasks`、Turn、Job、todo、外部任务与共享任务仍各有语义 | K3 逐项说明定义、权威存储及相互关系 |
+| 导入方向 | K0 的 13 条导入契约中 10 条通过、3 条违规，当前清单见 `work/stage-k/known-failures.md` | K1 修复已有违规，K4 加入核心、支撑与实验三档约束 |
+| 工作台入口 | `workbench.py` 为 2291 行，`install_workbench_routes` 内包含 17 条路由，函数约 1820 行 | K7 按记住、问、干活及线程读模型拆分 |
+| v2 目录 | 顶层模块 312 个，共享项目、外部 agent 与服务器等模块仍平铺 | K4 登记档位，K8 按问卷答复分包 |
+| 验证基线 | K0 定向重跑的已知失败共 503 项，逐批处理记录保存在阶段 K 表 | K1 逐项修复，后续任务通过定向验证和只降不升的结构预算验收 |
 
 ## 7. 模块与替换（2026-10-03）
 
@@ -426,6 +779,86 @@ Insight 的结构（id 可以是候选 id 或认识 id，一律经 `resolve_insi
 | 存储 | 事务与修订号 | — | `core/storage_provider` |
 
 依赖只向下。策略只依赖 `policies/types.py` 里的数据类型，不导入存储、内核、FastAPI 和 `backend.api`，由 import-linter 契约保证（T12.11）。旧系统留下的 `core` 子包和 `backend/api` 路由不在此表，由阶段 7 逐步删除。
+
+#### 能力档位
+
+下表按能力在产品中的位置分类。执行分层见本节前文。
+
+| 档位 | 能力 | 验收和依赖 |
+| --- | --- | --- |
+| 核心 | 记住、问、干活；资料库四层、每周回顾；项目与范围；路由、阶梯、策略、内核；技能起草、发布、同步清单和使用计数；workspace_*、recognition、document_engine、storage_provider | 基线必须全过，优先真实模型验收；不得导入实验 |
+| 支撑 | 设置与模型配置、私密和外发回执、备份恢复、设备账号、服务器多用户、向量、转写识图与链接抓取、托盘、手机分享与每周推送、apps/sync、伙伴页 | 基线必须全过；不得导入实验 |
+| 实验 | 共享项目、外部执行者、代理和MCP、订阅与平台登录、提醒时间解析、灵感参与提问 | 缺口必须登记；依赖可指向支撑和核心 |
+
+跨档依赖只允许实验指向支撑和核心、支撑指向核心。K4 的两条新契约明确禁止核心或支撑导入实验；原有分层和安全契约继续执行。档位不构成删除授权，删除仍按 K6 的调用者核查。
+
+以下穷举 memory_app 顶层与 v2 顶层的419个模块及子包。M 表示 `backend.memory_app`，V 表示 `backend.memory_app.v2`；单独的 `M`、`V` 表示对应的 __init__.py。子包按整体能力归档，其全部源码后代继承本档，完整538模块展开清单与源码依据保存在 `work/stage-k/K4/tiers.json`。resources 只有城市资源和NOTICE，不含Python源码，不作为契约模块。
+
+| 代码范围 | 档位 | 逐项成员 |
+| --- | --- | --- |
+| M | 核心 | `M`、`M.answer_diagnostics`、`M.answer_effective`、`M.answer_legacy`、`M.answer_proof`、`M.app`、`M.constraints`、`M.context_adapter`、`M.document_recognition`、`M.generation_sources` |
+| M | 核心 | `M.graph`、`M.graph_view_api`、`M.graph_views`、`M.kernel`、`M.legacy_intake_review`、`M.legacy_review_index`、`M.original_sources`、`M.packet_verification`、`M.part_context_binding`、`M.processing_lease` |
+| M | 核心 | `M.recall_preferences`、`M.recall_state`、`M.relations`、`M.research_packets`、`M.research_reads`、`M.research_sources`、`M.restructure_api`、`M.restructure_generation`、`M.restructure_tasks`、`M.route_correction_failures` |
+| M | 核心 | `M.route_correction_originals`、`M.route_correction_scopes`、`M.route_original_metadata`、`M.route_reuse_binding`、`M.serve`、`M.source_evidence_refs`、`M.source_graph`、`M.source_snapshot`、`M.steer_learning_metadata`、`M.storage_authority` |
+| M | 核心 | `M.task_status`、`M.transaction_records`、`M.turn_capability`、`M.turn_dispatch`、`M.turn_installation`、`M.turn_routing`、`M.turn_task_authority`、`M.workbench_identity_binding`、`M.workspace`、`M.workspace_audio` |
+| M | 核心 | `M.workspace_bilibili_media`、`M.workspace_confirmation`、`M.workspace_contracts`、`M.workspace_generation`、`M.workspace_intake`、`M.workspace_items`、`M.workspace_links`、`M.workspace_media_url`、`M.workspace_query`、`M.workspace_review` |
+| M | 核心 | `M.workspace_xhs_media` |
+| M | 支撑 | `M.asr_credentials`、`M.backup`、`M.backup_archive`、`M.cache_sources`、`M.document_visibility`、`M.erasure`、`M.local_generation_readiness`、`M.local_image_provider`、`M.local_model`、`M.local_vector_assets` |
+| M | 支撑 | `M.local_vectors`、`M.migration_bundle`、`M.migration_commit`、`M.migration_plan`、`M.model_billing_errors`、`M.model_binding`、`M.model_config`、`M.model_costs`、`M.packet_egress`、`M.privacy_policy` |
+| M | 支撑 | `M.privacy_state`、`M.provider_connection_config`、`M.provider_trial_config`、`M.purpose_test_asr`、`M.rebuild_storage`、`M.retrieval_models`、`M.runtime_recovery`、`M.runtime_restore_host`、`M.runtime_restore_preview`、`M.server_audit` |
+| M | 支撑 | `M.server_inspirations`、`M.server_jobs`、`M.server_runtime`、`M.server_runtime_recovery`、`M.source_egress`、`M.structured_generation`、`M.uploaded_media` |
+| M | 实验 | `M.chatgpt_subscription`、`M.mcp`、`M.platform_browser_login`、`M.platform_login`、`M.platform_sessions` |
+| V | 核心 | `V`、`V.agentic_rag`、`V.answer_evidence`、`V.attachments`、`V.audio_positions`、`V.audit_objects`、`V.auto_confirm`、`V.auto_forget`、`V.auto_place`、`V.automatic_constraint_input` |
+| V | 核心 | `V.automatic_constraints`、`V.automatic_inspirations`、`V.bilibili_comments`、`V.bookshelf`、`V.budget`、`V.calendar_review_projection`、`V.candidate_fade`、`V.citation_refs`、`V.comment_insights`、`V.comparative_insights` |
+| V | 核心 | `V.consolidation`、`V.consolidation_events`、`V.context_feedback`、`V.context_preparation`、`V.contextual_chunks`、`V.daily`、`V.do`、`V.do_context`、`V.document_filings`、`V.elsewhere` |
+| V | 核心 | `V.evidence_answer`、`V.evidence_fast_path`、`V.favorites`、`V.filing_sources`、`V.followup`、`V.gaps`、`V.inbox`、`V.initial_answer`、`V.insight_generation`、`V.insight_validity` |
+| V | 核心 | `V.insights`、`V.inspiration_extraction`、`V.intake_media`、`V.intent`、`V.interference`、`V.knowledge_inspection`、`V.ladder`、`V.layers`、`V.learning_events`、`V.library` |
+| V | 核心 | `V.library_merge`、`V.links`、`V.marked_answer`、`V.material_analysis`、`V.material_analysis_fallback`、`V.material_angles`、`V.material_input_binding`、`V.material_insights`、`V.material_logical_scope`、`V.material_origin_admission` |
+| V | 核心 | `V.material_origin_context`、`V.material_origin_readers`、`V.material_origin_sql`、`V.material_origins`、`V.material_read_context`、`V.memory_turn`、`V.method_context`、`V.model_material_coverage`、`V.multi_query`、`V.multipart` |
+| V | 核心 | `V.organize_turns`、`V.outcome_corrections`、`V.outcome_freshness`、`V.outcome_freshness_routes`、`V.outcome_patches`、`V.outcome_source_preparation`、`V.outcome_source_reads`、`V.outcomes`、`V.overviews`、`V.part_context` |
+| V | 核心 | `V.placement`、`V.policies`、`V.primary_wire_messages`、`V.profile`、`V.project_angles`、`V.project_constraint_input`、`V.project_constraint_routes`、`V.project_constraints`、`V.projects`、`V.rag_skills` |
+| V | 核心 | `V.raw_answer`、`V.raw_fast_path`、`V.recall_dedup`、`V.recall_preferences`、`V.receipt_history`、`V.request_reads`、`V.route`、`V.route_correction_routes`、`V.route_corrections`、`V.route_example_origins` |
+| V | 核心 | `V.route_examples`、`V.route_reuse`、`V.route_source_statements`、`V.scope_directory`、`V.search`、`V.signal_review_feedback`、`V.signal_reviews`、`V.signals`、`V.skill_export_routes`、`V.skill_exports` |
+| V | 核心 | `V.skill_folder`、`V.skill_generation`、`V.skill_package`、`V.skills`、`V.source_sections`、`V.stats`、`V.steer`、`V.steer_learning`、`V.steer_learning_lineage`、`V.steer_learning_publication` |
+| V | 核心 | `V.steer_learning_sources`、`V.style_context`、`V.task_attachment_input`、`V.task_display`、`V.task_divisions`、`V.task_do`、`V.task_drafts`、`V.task_model_inputs`、`V.task_recall`、`V.task_receipt_details` |
+| V | 核心 | `V.task_search_admission`、`V.task_steer`、`V.task_web_evidence`、`V.topic_groups`、`V.transaction_records`、`V.turn_execution`、`V.turn_frames`、`V.turn_logical_scope`、`V.turn_message_order`、`V.turn_requests` |
+| V | 核心 | `V.turn_timings`、`V.usage`、`V.weekly`、`V.workbench`、`V.workbench_receipts`、`V.workbench_stream`、`V.workbench_transport` |
+| V | 支撑 | `V._indexer`、`V.agent_data_tools`、`V.android_attestation`、`V.android_mobile`、`V.android_mobile_routes`、`V.asr_credentials`、`V.asr_lexicon`、`V.backup_routes`、`V.backup_schedule`、`V.backup_transfers` |
+| V | 支撑 | `V.cache_maintenance`、`V.condition_vectors`、`V.contextual_chunk_vectors`、`V.devices`、`V.embedding_index`、`V.embedding_settings`、`V.image_read`、`V.indexer`、`V.insight_vectors`、`V.jobs` |
+| V | 支撑 | `V.material_origin_privacy`、`V.model_trials`、`V.nudges`、`V.privacy`、`V.provider_connections`、`V.provider_store_settings`、`V.purpose_samples`、`V.purpose_test_audio`、`V.purpose_tests`、`V.reminder_center` |
+| V | 支撑 | `V.reranking`、`V.retrieval_index`、`V.server_accounts`、`V.server_control`、`V.server_credentials`、`V.server_deletion`、`V.server_model_balance`、`V.server_model_balance_routes`、`V.server_model_process`、`V.server_model_routes` |
+| V | 支撑 | `V.server_models`、`V.server_users`、`V.settings`、`V.share_capture`、`V.shared_asr`、`V.shared_auxiliary`、`V.situation_packs`、`V.steer_learning_privacy`、`V.task_egress`、`V.todos` |
+| V | 支撑 | `V.transcript_correction`、`V.vector_server` |
+| V | 实验 | `V._external_linux_bootstrap`、`V._external_linux_gate`、`V._external_process_bootstrap`、`V.conversation_share_routes`、`V.conversation_share_snapshot`、`V.conversation_shares`、`V.external_adapters`、`V.external_agent_guard`、`V.external_agent_settings`、`V.external_authority` |
+| V | 实验 | `V.external_catalog`、`V.external_context`、`V.external_dispatch`、`V.external_events`、`V.external_execution`、`V.external_executor_plugins`、`V.external_final_text`、`V.external_harness_profile`、`V.external_harness_protocol`、`V.external_host` |
+| V | 实验 | `V.external_host_bootstrap`、`V.external_linux_isolation`、`V.external_memory_admission`、`V.external_memory_transport`、`V.external_output_contract`、`V.external_permissions`、`V.external_process`、`V.external_progress`、`V.external_proxy`、`V.external_proxy_handoff` |
+| V | 实验 | `V.external_proxy_identity`、`V.external_proxy_protocol`、`V.external_proxy_recording`、`V.external_proxy_settings`、`V.external_proxy_transport`、`V.external_recall`、`V.external_runner`、`V.external_runs`、`V.external_runtime`、`V.external_server_identity` |
+| V | 实验 | `V.external_shared_gateway`、`V.external_snapshot`、`V.external_task_citations`、`V.external_task_do`、`V.external_task_files`、`V.external_watch`、`V.external_workspace`、`V.inspirations`、`V.mcp_connection`、`V.mcp_intake` |
+| V | 实验 | `V.mcp_memory`、`V.native_mcp`、`V.native_mcp_auth`、`V.native_mcp_cards`、`V.native_mcp_credentials`、`V.native_mcp_human`、`V.native_mcp_routes`、`V.native_mcp_scope`、`V.platform_sessions`、`V.reminders` |
+| V | 实验 | `V.shared_backup`、`V.shared_backup_archive`、`V.shared_backup_import`、`V.shared_backup_qualification`、`V.shared_backup_routes`、`V.shared_daily`、`V.shared_daily_authority`、`V.shared_document_filing`、`V.shared_external_catalog`、`V.shared_extraction` |
+| V | 实验 | `V.shared_extraction_admission`、`V.shared_extraction_routes`、`V.shared_history`、`V.shared_insight_maintenance`、`V.shared_insight_merge`、`V.shared_intake`、`V.shared_intake_review`、`V.shared_intake_routes`、`V.shared_library`、`V.shared_library_files` |
+| V | 实验 | `V.shared_library_projection`、`V.shared_library_routes`、`V.shared_mcp_authority`、`V.shared_mcp_context`、`V.shared_mcp_intake`、`V.shared_mcp_materials`、`V.shared_mcp_usage`、`V.shared_merge_privacy`、`V.shared_organize`、`V.shared_origin_store` |
+| V | 实验 | `V.shared_project_constraint_input`、`V.shared_projects`、`V.shared_query`、`V.shared_rag_materials`、`V.shared_rendered_input`、`V.shared_rendered_preparation`、`V.shared_route`、`V.shared_routes`、`V.shared_runtime`、`V.shared_scope_routes` |
+| V | 实验 | `V.shared_scopes`、`V.shared_search`、`V.shared_search_input`、`V.shared_storage`、`V.shared_task_command_read`、`V.shared_task_context`、`V.shared_task_division_vectors`、`V.shared_task_materials`、`V.shared_task_outcome_read`、`V.shared_task_reads` |
+| V | 实验 | `V.shared_task_receipt_access`、`V.shared_task_redo`、`V.shared_task_workbench`、`V.shared_usage`、`V.shared_vector_keys`、`V.shared_workbench_remember`、`V.subscriptions` |
+
+子包成员为 `M.kernel`、`V._indexer`、`V.policies`、`V.skills`、`V.weekly`。其中 _indexer 为向量索引支撑，其余为核心。策略子包包含不同能力的纯决策实现，整体遵守核心策略的纯函数依赖契约。
+
+按实际职责核对的同名前缀：
+
+- `V.shared_asr`、`V.shared_auxiliary` 服务服务器共享模型的外发、配额和费用，归支撑；其余 shared_* 服务共享项目，归实验。
+- `V.external_agent_settings`、`V.external_executor_plugins`、`V.external_agent_guard` 分别维护外部agent偏好、执行者插件和外部工具准入，均按 external_* 明确成员归实验。privacy 和方法链路对合成授权配置的读取是实际跨档依赖，须通过装配传参或逐条处理解决。
+- `V.agent_data_tools` 的能力白名单只有 asr.lexicon.read/preview/import，归转写设置支撑。`M.cache_sources` 仅转出 source_egress 的源权限缓存门面，归外发支撑。
+- `V.inspiration_extraction` 从原件和整理稿提待确认内容，归核心；`V.inspirations` 将灵感用于问答、干活召回和下钻，归实验。
+
+疑义按计划归支撑，并保留实际职责依据：
+
+| 模块 | 源码职责与归档依据 |
+| --- | --- |
+| `M.server_inspirations` | ServerInspirationCoordinator 枚举既有用户空间，协调到期整理和备份；属于多用户运行前提，未把灵感查询模块归入此档。 |
+| `V.situation_packs` | 按范围、私密和预算生成任务情境读模型，成员表没有单列该能力，暂归支撑。 |
+
+`M.app`、`M.serve`、`V` 是核心装配入口。实验实例由 install_v2_routes 装配后传给调用方，入口自身不因此改归支撑或实验。装配入口的静态导入、importlib 导入和 TYPE_CHECKING 导入均需核查；不能以延迟导入或类型检查分支代替依赖处理。实际违规与逐条处理存 `work/stage-k/K4/violations.md`，三次仍无法修复时才登记最小命名边及 tier_exceptions 预算。
 
 ### 7.2 事实与推导
 
@@ -455,7 +888,7 @@ Insight 的结构（id 可以是候选 id 或认识 id，一律经 `resolve_insi
 | compose | 证据 → 提示词 | 拼接证据，T12.4 加画像块 | 补全（T12.14）；灵感单独标注（T12.16）；干活汇总加写法块与上一版（T13.7） |
 | trigger | 活动 → 是否整理 | 每 24 小时 | 按纠正积累：每个纠正 1 分，满 10 分且隔 2 小时运行时间；可手动运行（T12.7） |
 | consolidate | 近期事实 → 规律提议 | 至少两份文档 | 输入加入纠正事件，含插话（T12.7、T13.6） |
-| search | 问题 + 证据 → 要不要上网搜 | 无（阶段 15 新增） | 证据不够且问题有时效时搜（T15.9） |
+| search | 问题 + 证据 → 要不要上网搜 | `@1` 在证据不足且有时效要求时搜索（T15.9） | 问答默认 `@2`，比较当前问题与实际已读、可用于回答的证据（2026-11-14 答卷第 2 题） |
 | nudge | 日期、到达、反馈 → 说什么、说不说 | 无（阶段 15 新增） | 每日提醒清单；你定的提醒按本机规则解析时间（`remind@1`）（T15.10） |
 | handoff | 证据 → 交给外部 agent 的编号条目 | 无（阶段 16 新增） | 按预算的编号条目，画像单列（T16.1） |
 | elsewhere | 问题 + 各项目概览 → 建议去哪个项目问 | 无（阶段 12 新增） | 本机打分，只在不充分时给（T12.17） |
@@ -613,7 +1046,7 @@ Insight 的结构（id 可以是候选 id 或认识 id，一律经 `resolve_insi
 - 连接：配对信息里存局域网地址和外网地址（中转或公网）。手机先用最近一次成功的地址，失败换另一个，都失败就留在队列里（T15.7）。
 - 推荐组合：数据放在家里一台常开的主机上，云上只放中转。不绑域名就不涉及备案。想全部放到云上也可以，程序相同。
 - 备份：沿用现有备份，增加命令行入口；可以备份整个服务器，也可以只备份一个用户；恢复只能恢复到新目录，不覆盖原目录（T15.2）。换主机就是恢复一次备份。
-- 日志与自动备份（T14.12）：日志写在数据根的 `logs/`（server 形态写在 `<服务器根>/server/logs/`），脱敏，保留 14 天，不进备份；每个请求一个编号，写进日志和响应头。每天自动备份一次，只留最近 7 份；每次备份后都在临时目录试恢复，比对通过才标为可用，失败进托盘。
+- 日志与自动备份（T14.12）。日志写在数据根的 `logs/`，服务器形态写在 `<服务器根>/server/logs/`，脱敏后保留 14 天。每天自动备份一次，自动备份保留额度为 7 份，仍需用于恢复的快照优先占用额度，其余名额保留最新的自动备份。手动备份独立保留。每次备份后在临时目录试恢复，比对通过才标为可用，失败进托盘。
 - 安装包与数据根分开（U4）：桌面安装包只带程序和 Python 运行时，不带任何数据。打包用的运行时放在 `python-runtime/`，与数据根 `runtime/` 分开；复制前、暂存后、打包后三道检查，发现数据库、密钥文件或数据根的目录就让构建失败。
 - T15.2部署入口`memory_app.serve`已实现：server必须显式数据根，拒绝混合Electron私有启动合同；两个应用根解析器统一指向`users/local-user`，同进程挂载前端。desktop继续复用原根优先级；T15.3设备鉴权已实现，有限首次配对入口与接口见§5.6，多用户留T15.4。内部本机模型身份仅用于实际监听端口的loopback POST，冻结模型快照与外发守卫保持。
 - 服务器上的模型密钥：Windows继续使用既有DPAPI；非Windows的`ServerFileSecretStore`复用generation与删除tombstone，用环境变量或systemd凭据提供的Fernet主密钥加密用户根密钥文件，权限0600。缺主密钥时拒绝保存，跨进程锁保护读写及epoch，私有临时文件原子替换。备份不包含外部主密钥，恢复到新目录时先收紧已知密钥文件权限再返回成功。自动化173项通过；真实Linux启动、POSIX权限与Caddy/systemd集中验收Q44，Linux离线OCR为Q43。
@@ -672,7 +1105,7 @@ Insight 的结构（id 可以是候选 id 或认识 id，一律经 `resolve_insi
 
 ## 9. 接入通用 agent（2026-10-03）
 
-用户决定：干活以插件接入 Claude Code、Codex、DeepSeek Harness，我们的记忆系统负责召回上下文；它们调用记忆和我们派活给它们两个方向都做。任务见 plan 阶段 16，界面见 DESIGN 的阶段 16 界面增量，当前安装条件见 [docs/agents.md](docs/agents.md)。
+Claude Code、Codex、DeepSeek Harness 接入产品后，可以调用记忆或执行派发的任务。记忆服务负责召回上下文，安装条件见 [docs/agents.md](docs/agents.md)。
 
 ### 9.1 分工
 
@@ -693,6 +1126,7 @@ Insight 的结构（id 可以是候选 id 或认识 id，一律经 `resolve_insi
 
 - 传输：三种客户端用 stdio 启动固定 `python -I <绝对路径>/mcp.py`，经本机接口或 HTTPS 访问后端，不直接打开数据库。HTTPS 桥接使用既有设备 Bearer 鉴权进入用户空间（§8.3），验证 TLS、关闭重定向及环境代理；原生远程 MCP `/mcp` 另按阶段 16 验收。
 - 在管线里：问的管线走到 `handoff` 就停，把证据交出去，不生成。每次调用是一个 `external.context` Turn，回执进外发记录。
+- 外部 agent 的外发默认关闭。开启后默认在交付预算内带上允许外发的已确认画像，用户可以关闭画像。`remember` 省略项目时将原件放进收件箱，标为未核对。
 - 客户端身份贯穿准入、配额、外发与写回。DeepSeek 原生 MCP 名称 `dsh-mcp-client` 映射为独立 `deepseek-harness` 身份；七工具与其他客户端使用同一领域服务。
 
 ### 9.3 B. 我们派活给它们：外部执行者

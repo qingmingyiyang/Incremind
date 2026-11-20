@@ -1,13 +1,18 @@
 package app.incremind.mobile
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebStorage
@@ -21,11 +26,20 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LiveData
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.cert.CertificateExpiredException
 import java.util.concurrent.Executors
 import javax.net.ssl.SSLException
@@ -41,6 +55,23 @@ private enum class Startup(val label: String, val action: String) {
 
 private data class Account(val device: Device, val name: String)
 private data class Receipt(val device: String, val user: String, val path: String)
+private data class WorkbenchLocation(val device: String, val user: String, val fragment: String)
+private data class DownloadTarget(val token: String, val name: String, val mime: String, val file: File)
+
+private class PendingDownload(val target: DownloadTarget, private val size: Long) {
+    private val stream = FileOutputStream(target.file)
+    val chunks = DownloadChunks(stream, size)
+
+    fun finish() {
+        chunks.complete()
+        stream.close()
+    }
+
+    fun discard() {
+        runCatching { stream.close() }
+        target.file.delete()
+    }
+}
 private class NoLocalDevice : Exception()
 
 class MainActivity : ComponentActivity() {
@@ -61,7 +92,11 @@ class MainActivity : ComponentActivity() {
     private var webDevice: String? = null
     private var webReady = false
     private var workbenchShown = false
+    private var workbenchLocation: WorkbenchLocation? = null
+    private var workbenchDark: Boolean? = null
     private var openShareHistory = false
+    private var shareHistory: ShareHistoryView? = null
+    private var historyWork: LiveData<List<WorkInfo>>? = null
     private var storedDevice: Device? = null
     private var pendingDevice: Device? = null
     private var startup = Startup.CHECKING
@@ -75,6 +110,10 @@ class MainActivity : ComponentActivity() {
     private var confirmation: AlertDialog? = null
     private var pendingReceipt: Receipt? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var audioRequest: PermissionRequest? = null
+    private var audioPermissionInFlight = false
+    private var receivingDownload: PendingDownload? = null
+    private var savingDownload: DownloadTarget? = null
 
     private val scanner = registerForActivityResult(ScanContract()) { result ->
         scanInFlight = false
@@ -91,20 +130,62 @@ class MainActivity : ComponentActivity() {
         fileCallback?.onReceiveValue(files?.takeIf { account != null && it.all { uri -> uri.scheme == "content" } })
         fileCallback = null
     }
+    private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        audioPermissionInFlight = false
+        val request = audioRequest
+        audioRequest = null
+        if (request != null) {
+            if (granted && active() && account != null) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+            else request.deny()
+        }
+    }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val saveDocument = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val target = savingDownload ?: return@registerForActivityResult
+        savingDownload = null
+        val destination = result.data?.data
+        if (result.resultCode != RESULT_OK || destination?.scheme != "content" || account == null) {
+            target.file.delete()
+            return@registerForActivityResult
+        }
+        downloadExecutor.execute {
+            val saved = runCatching {
+                val output = contentResolver.openOutputStream(destination, "w") ?: throw IOException("download_destination_unavailable")
+                output.use { stream -> target.file.inputStream().use { it.copyTo(stream) } }
+            }
+            target.file.delete()
+            if (saved.isFailure) runOnUiThread { if (active()) showNotice("下载未完成 · 重试") }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enrollment = Enrollment(this)
         queue = ShareQueue(this)
         offered = sharePrompts.getStringSet("offered", emptySet()).orEmpty().toSet()
+        val fragment = savedInstanceState?.getString("workbench-fragment")
+        val savedDevice = savedInstanceState?.getString("workbench-device")
+        val savedUser = savedInstanceState?.getString("workbench-user")
+        if (fragment != null && savedDevice != null && savedUser != null) {
+            workbenchLocation = WorkbenchLocation(savedDevice, savedUser, fragment)
+        }
+        val receiptDevice = savedInstanceState?.getString("receipt-device")
+        val receiptUser = savedInstanceState?.getString("receipt-user")
+        val receiptPath = savedInstanceState?.getString("receipt-path")
+        if (receiptDevice != null && opaqueId.matches(receiptDevice) && receiptUser != null && opaqueId.matches(receiptUser) &&
+            receiptPath != null && (RECEIPT_PATH.matches(receiptPath) || WEEKLY_REVIEW_PATH.matches(receiptPath))) {
+            pendingReceipt = Receipt(receiptDevice, receiptUser, receiptPath)
+        }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.color.ic_launcher_background)
+            setBackgroundResource(R.color.paper)
         }
-        root.setOnApplyWindowInsetsListener { view, insets ->
-            @Suppress("DEPRECATION")
-            view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
-                insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
         pendingRecovery = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
@@ -133,8 +214,13 @@ class MainActivity : ComponentActivity() {
         root.addView(pendingRecovery)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        updateNativeColors()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (shareHistory != null) {
+                    closeShareHistory()
+                    return
+                }
                 val current = web
                 if (account != null && current?.canGoBack() == true) current.goBack() else finish()
             }
@@ -154,6 +240,7 @@ class MainActivity : ComponentActivity() {
             else -> probe(showChecking = true)
         }
         scheduleRenewal(this)
+        scheduleWeeklyReview(this)
         registerShareHistoryShortcut()
         openShareHistory = savedInstanceState?.getBoolean("open-share-history") ?: false
         if (savedInstanceState == null) handleEntry(intent)
@@ -167,8 +254,56 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("auth-in-flight", authBusy)
-        outState.putBoolean("open-share-history", openShareHistory)
+        outState.putBoolean("open-share-history", openShareHistory || shareHistory != null)
+        web?.url?.let(::rememberWorkbenchLocation)
+        workbenchLocation?.let { location ->
+            outState.putString("workbench-fragment", location.fragment)
+            outState.putString("workbench-device", location.device)
+            outState.putString("workbench-user", location.user)
+        }
+        pendingReceipt?.let { receipt ->
+            outState.putString("receipt-device", receipt.device)
+            outState.putString("receipt-user", receipt.user)
+            outState.putString("receipt-path", receipt.path)
+        }
         super.onSaveInstanceState(outState)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        ResourcesCompat.ThemeCompat.rebase(theme)
+        super.onConfigurationChanged(newConfig)
+        updateNativeColors()
+        ViewCompat.requestApplyInsets(root)
+        if (shareHistory != null) {
+            closeShareHistory()
+            showQueue()
+        }
+    }
+
+    private fun updateNativeColors() {
+        loginScreen.setBackgroundResource(R.color.paper)
+        loginScreen.findViewById<View>(R.id.login_bear).setBackgroundResource(R.drawable.login_bear_plate)
+        loginScreen.findViewById<TextView>(R.id.login_brand).setTextColor(getColor(R.color.red))
+        loginScreen.findViewById<TextView>(R.id.login_heading).setTextColor(getColor(R.color.ink))
+        primary.setBackgroundResource(R.drawable.login_primary_background)
+        primary.setTextColor(getColor(R.color.on_red))
+        val secondary = getColor(R.color.ink2)
+        listOf(stateLabel, notice, rescan, previousDevice, pendingRecovery,
+            loginScreen.findViewById<Button>(R.id.login_history)).forEach { it.setTextColor(secondary) }
+        updateSystemBars()
+    }
+
+    private fun updateSystemBars() {
+        val darkSystem = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val dark = workbenchDark?.takeIf { startup == Startup.READY && workbenchShown } ?: darkSystem
+        val colorContext = if (dark == darkSystem) this else createConfigurationContext(Configuration().apply {
+            uiMode = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        })
+        root.setBackgroundColor(colorContext.getColor(R.color.paper))
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
     }
 
     override fun onResume() {
@@ -179,6 +314,7 @@ class MainActivity : ComponentActivity() {
         }
         maybeOfferUnassigned()
         dispatchReceipt()
+        requestNotificationPermission()
     }
 
     override fun onPostResume() {
@@ -187,10 +323,32 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleEntry(intent: Intent) {
-        if (intent.action == SHARE_HISTORY_ACTION) {
-            openShareHistory = true
-            dispatchShareHistory()
-        } else receiveShare(intent)
+        when (intent.action) {
+            SHARE_HISTORY_ACTION -> {
+                openShareHistory = true
+                dispatchShareHistory()
+            }
+            SHARE_OPEN_WORKBENCH_ACTION -> closeShareHistory()
+            WEEKLY_REVIEW_ACTION -> {
+                val device = intent.getStringExtra(WEEKLY_REVIEW_DEVICE) ?: return
+                val user = intent.getStringExtra(WEEKLY_REVIEW_USER) ?: return
+                val project = intent.getStringExtra(WEEKLY_REVIEW_PROJECT) ?: return
+                if (!opaqueId.matches(device) || !opaqueId.matches(user) || !opaqueId.matches(project)) return
+                openShareHistory = false
+                closeShareHistory()
+                pendingReceipt = Receipt(device, user, "/#view=library&project_id=${Uri.encode(project)}&filter=weekly")
+                dispatchReceipt()
+            }
+            else -> receiveShare(intent)
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || account == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED ||
+            sharePrompts.getBoolean("notifications-asked", false)) return
+        sharePrompts.edit().putBoolean("notifications-asked", true).apply()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun dispatchShareHistory() {
@@ -252,9 +410,12 @@ class MainActivity : ComponentActivity() {
     private fun updateConnectionScreen() {
         val workbenchVisible = startup == Startup.READY && workbenchShown
         loginScreen.visibility = if (workbenchVisible) View.GONE else View.VISIBLE
-        pendingRecovery.visibility = if (workbenchVisible && pendingDevice != null) View.VISIBLE else View.GONE
-        web?.importantForAccessibility = if (workbenchVisible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        pendingRecovery.visibility = if (workbenchVisible && pendingDevice != null && shareHistory == null) View.VISIBLE else View.GONE
+        loginScreen.importantForAccessibility = if (shareHistory == null) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        web?.importantForAccessibility = if (workbenchVisible && shareHistory == null) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        updateSystemBars()
         if (workbenchVisible) showNotice("")
     }
 
@@ -359,14 +520,17 @@ class MainActivity : ComponentActivity() {
         account = verified
         val identityChanged = webDevice != verified.device.id
         val replace = identityChanged || web == null || reload
-        val previousUrl = web?.url?.takeIf { !identityChanged && isWorkbenchOrigin(Uri.parse(it)) }
+        val previousUrl = web?.url?.takeIf { !identityChanged && !accountChanged && isWorkbenchOrigin(Uri.parse(it)) }
+        if (workbenchLocation?.let { it.device != verified.device.id || it.user != verified.device.user } == true) {
+            workbenchLocation = null
+        }
         if (replace) resetWebView(verified.device.id, accountChanged)
         verifiedOwner.edit().putString("device", verified.device.id).putString("user", verified.device.user)
             .putString("web-user", verified.device.user).apply()
         render(Startup.READY, "正在打开工作台")
         if (replace || reload || renewed) {
             val view = web ?: return
-            val destination = previousUrl ?: "$mobileOrigin$WORKBENCH_PATH"
+            val destination = previousUrl ?: workbenchDestination(verified.device)
             webReady = false
             WebView.clearClientCertPreferences {
                 if (active() && web === view && account?.device?.id == verified.device.id) view.loadUrl(destination)
@@ -375,21 +539,50 @@ class MainActivity : ComponentActivity() {
         shareExecutor.execute { queue.resume(verified.device) }
         maybeOfferUnassigned()
         dispatchReceipt()
+        requestNotificationPermission()
+    }
+
+    private fun rememberWorkbenchLocation(url: String) {
+        val device = account?.device ?: return
+        val uri = Uri.parse(url)
+        if (!isWorkbenchOrigin(uri) || uri.path != "/") return
+        val fragment = uri.encodedFragment?.takeIf { it.isNotEmpty() && it.length <= 8192 } ?: return
+        workbenchLocation = WorkbenchLocation(device.id, device.user, fragment)
+    }
+
+    private fun workbenchDestination(device: Device): String {
+        val saved = workbenchLocation?.takeIf { it.device == device.id && it.user == device.user }
+        return if (saved == null) "$mobileOrigin$WORKBENCH_PATH" else "$mobileOrigin/#${saved.fragment}"
+    }
+
+    private fun removeWebView(rendererGone: Boolean) {
+        if (!rendererGone) fileCallback?.onReceiveValue(null)
+        fileCallback = null
+        clearIncomingActions(rendererGone)
+        savingDownload?.file?.delete()
+        savingDownload = null
+        web?.let { old -> content.removeView(old); old.destroy() }
+        web = null
+        webDevice = null
+        webReady = false
+        workbenchShown = false
+        workbenchDark = null
+    }
+
+    private fun recoverRenderer() {
+        removeWebView(rendererGone = true)
+        updateConnectionScreen()
+        val device = account?.device ?: return
+        resetWebView(device.id, clearPreviousData = false)
+        web?.loadUrl(workbenchDestination(device))
     }
 
     private fun resetWebView(deviceId: String, clearPreviousData: Boolean) {
-        web?.let { old ->
-            fileCallback?.onReceiveValue(null)
-            fileCallback = null
-            content.removeView(old)
-            old.destroy()
-        }
+        removeWebView(rendererGone = false)
         if (clearPreviousData) {
             WebStorage.getInstance().deleteAllData()
             CookieManager.getInstance().removeAllCookies(null)
         }
-        webReady = false
-        workbenchShown = false
         lateinit var view: WorkbenchWebView
         fun current() = active() && web === view
         view = WorkbenchWebView(this,
@@ -403,7 +596,14 @@ class MainActivity : ComponentActivity() {
                     render(if (tls) Startup.TLS_ERROR else Startup.UNREACHABLE)
                 }
             },
-            onNavigation = { if (current()) webReady = false },
+            onNavigation = {
+                if (current()) {
+                    webReady = false
+                    clearIncomingActions(rendererGone = false)
+                }
+            },
+            onLocation = { if (current()) rememberWorkbenchLocation(it) },
+            onRendererGone = { if (current()) recoverRenderer() },
             onReady = {
                 if (current() && startup == Startup.READY) {
                     webReady = true
@@ -412,6 +612,23 @@ class MainActivity : ComponentActivity() {
                     dispatchReceipt()
                 }
             },
+            onMessage = { message ->
+                if (current()) {
+                    when (message.optString("type")) {
+                        "theme" -> if (message.length() == 2) {
+                            when (message.optString("value")) {
+                                "light" -> workbenchDark = false
+                                "dark" -> workbenchDark = true
+                            }
+                            updateSystemBars()
+                        }
+                        "download" -> handleDownload(message)
+                        "shareHistory" -> if (message.length() == 1) showQueue()
+                    }
+                }
+            },
+            requestAudio = { request -> if (current()) requestAudio(request) else request.deny() },
+            cancelAudio = { request -> if (audioRequest === request) audioRequest = null },
             chooseFile = { callback, parameters -> current() && chooseFile(callback, parameters) })
         if (clearPreviousData) view.clearCache(true)
         web = view
@@ -426,19 +643,75 @@ class MainActivity : ComponentActivity() {
         catch (_: Exception) { fileCallback = null; false }
     }
 
+    private fun clearIncomingActions(rendererGone: Boolean) {
+        if (!rendererGone) audioRequest?.deny()
+        audioRequest = null
+        receivingDownload?.discard()
+        receivingDownload = null
+    }
+
+    private fun requestAudio(request: PermissionRequest) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        } else if (audioPermissionInFlight) {
+            request.deny()
+        } else {
+            audioRequest = request
+            audioPermissionInFlight = true
+            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun handleDownload(message: JSONObject) {
+        val token = message.optString("id").takeIf(opaqueId::matches) ?: return
+        val pending = receivingDownload
+        try {
+            when (message.optString("phase")) {
+                "begin" -> {
+                    if (savingDownload != null || pending != null) return
+                    val size = message.getLong("size")
+                    require(size in 0..MAX_ANDROID_DOWNLOAD_BYTES)
+                    val name = message.getString("name").replace(Regex("[\\p{Cntrl}/\\\\]"), "_")
+                        .trim().take(200).ifBlank { "原件" }
+                    val mime = message.getString("mime")
+                        .takeIf { it.matches(Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")) } ?: "application/octet-stream"
+                    val target = DownloadTarget(token, name, mime, File.createTempFile("download-", ".part", cacheDir))
+                    receivingDownload = try { PendingDownload(target, size) }
+                    catch (error: Exception) { target.file.delete(); throw error }
+                }
+                "chunk" -> if (pending?.target?.token == token) {
+                    pending.chunks.append(message.getInt("index"), message.getString("data"))
+                }
+                "abort" -> if (pending?.target?.token == token) {
+                    pending.discard()
+                    receivingDownload = null
+                }
+                "finish" -> if (pending?.target?.token == token) {
+                    pending.finish()
+                    val target = pending.target
+                    saveDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(target.mime).putExtra(Intent.EXTRA_TITLE, target.name))
+                    receivingDownload = null
+                    savingDownload = target
+                }
+            }
+        } catch (_: Exception) {
+            receivingDownload?.discard()
+            receivingDownload = null
+            showNotice("下载未完成 · 重试")
+        }
+    }
+
     private fun receiveShare(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
-        val owner = storedDevice?.takeIf {
-            startup != Startup.REVOKED && it.certificate.notAfter.time > System.currentTimeMillis() &&
-                verifiedOwner.getString("device", null) == it.id && verifiedOwner.getString("user", null) == it.user
-        }
+        val owner = if (startup == Startup.REVOKED) null else verifiedShareOwner(this, storedDevice)
         showNotice("正在保存分享内容")
         shareExecutor.execute {
             val saved = runCatching { queue.stage(intent, owner) }
             runOnUiThread {
                 if (!active()) return@runOnUiThread
                 showNotice(when {
-                    saved.isFailure -> "分享未保存，请检查附件、大小或队列"
+                    saved.isFailure -> shareInputMessage(saved.exceptionOrNull())
                     owner == null -> "分享已保存在本机，确认账号后可发送"
                     else -> "已加入上传队列"
                 })
@@ -461,7 +734,7 @@ class MainActivity : ComponentActivity() {
                 if (requestedId == null && ids.all(offered::contains)) return@runOnUiThread
                 offered = offered.intersect(unassigned.toSet()) + ids
                 sharePrompts.edit().putStringSet("offered", offered).apply()
-                confirmation = AlertDialog.Builder(this).setTitle("发送本机待分配分享")
+                confirmation = AlertDialog.Builder(this, R.style.IncremindDialog).setTitle("发送本机待分配分享")
                     .setMessage("将 ${ids.size} 条分享发送到 ${verified.name} 的收件箱？")
                     .setNegativeButton("暂不发送", null)
                     .setPositiveButton("确认发送") { _, _ -> bindShares(verified, ids) }
@@ -499,7 +772,7 @@ class MainActivity : ComponentActivity() {
                     if (row == null) return@runOnUiThread
                     val owner = storedDevice ?: return@runOnUiThread
                     if (!active() || !owned(row, owner)) return@runOnUiThread
-                    showNotice(shareState(row.optString("state")))
+                    showNotice(shareStateLabel(row.optString("state")))
                     val receipts = row.optJSONArray("receipts") ?: return@runOnUiThread
                     if (receipts.length() == 1) requestReceipt(row, receipts.getString(0), owner)
                 }
@@ -524,26 +797,36 @@ class MainActivity : ComponentActivity() {
         web?.loadUrl("$mobileOrigin${receipt.path}")
     }
 
-    private fun shareState(state: String) = when (state) {
-        "unassigned" -> "保存在本机 · 待确认账号"
-        "pending" -> "待上传 · 联网后继续"
-        "received" -> "原件已保存 · 整理状态见回执"
-        "authorization" -> "设备授权已失效 · 原分享未转移"
-        "check" -> "结果待核对 · 请查看工作台"
-        "connection" -> "服务器连接未通过验证"
-        else -> "服务器拒绝了这次分享"
+    private fun showQueue() {
+        if (!active() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (shareHistory == null) {
+            val screen = ShareHistoryView(this, ::closeShareHistory, ::showShare)
+            shareHistory = screen
+            content.addView(screen, FrameLayout.LayoutParams(-1, -1))
+            updateConnectionScreen()
+            historyWork = WorkManager.getInstance(this).getWorkInfosByTagLiveData(ShareWorker::class.java.name)
+                .also { it.observe(this) { refreshShareHistory() } }
+        }
+        refreshShareHistory()
     }
 
-    private fun showQueue() {
+    private fun refreshShareHistory() {
+        val screen = shareHistory ?: return
         shareExecutor.execute {
             val rows = queue.list()
             runOnUiThread {
-                if (!active() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@runOnUiThread
-                if (rows.isEmpty()) { showNotice("暂无分享记录"); return@runOnUiThread }
-                AlertDialog.Builder(this).setTitle("分享记录")
-                    .setItems(rows.map { shareState(it.optString("state")) }.toTypedArray()) { _, index -> showShare(rows[index]) }.show()
+                if (active() && shareHistory === screen) screen.populate(rows, verifiedShareOwner(this, storedDevice))
             }
         }
+    }
+
+    private fun closeShareHistory() {
+        historyWork?.removeObservers(this)
+        historyWork = null
+        val screen = shareHistory ?: return
+        content.removeView(screen)
+        shareHistory = null
+        updateConnectionScreen()
     }
 
     private fun showShare(row: JSONObject) {
@@ -551,15 +834,20 @@ class MainActivity : ComponentActivity() {
         val verified = account?.takeIf { owned(row, it.device) }
         if (state == "received" && verified != null) {
             val receipts = row.getJSONArray("receipts")
-            AlertDialog.Builder(this).setTitle("查看原件回执").setItems(Array(receipts.length()) { "原件 ${it + 1}" }) { _, index ->
+            AlertDialog.Builder(this, R.style.IncremindDialog).setTitle("查看原件回执").setItems(Array(receipts.length()) { "原件 ${it + 1}" }) { _, index ->
+                closeShareHistory()
                 requestReceipt(row, receipts.getString(index))
             }.show()
             return
         }
-        val dialog = AlertDialog.Builder(this).setMessage(shareState(state)).setNegativeButton("关闭", null)
-        if (state != "pending") dialog.setNeutralButton("清除本机记录") { _, _ -> shareExecutor.execute { queue.discard(row.getString("id")) } }
+        val dialog = AlertDialog.Builder(this, R.style.IncremindDialog).setMessage(shareStateLabel(state)).setNegativeButton("关闭", null)
+        if (state != "pending") dialog.setNeutralButton("清除本机记录") { _, _ -> shareExecutor.execute {
+            queue.discard(row.getString("id"))
+            runOnUiThread { refreshShareHistory() }
+        } }
         if (state == "unassigned" && account != null) dialog.setPositiveButton("确认账号并发送") { _, _ -> maybeOfferUnassigned(row.getString("id")) }
         if (state == "check" && verified != null) dialog.setPositiveButton("打开工作台") { _, _ ->
+            closeShareHistory()
             if (account?.device?.id == verified.device.id && webReady) web?.loadUrl("$mobileOrigin$WORKBENCH_PATH")
         }
         if (state == "connection" && verified != null) dialog.setPositiveButton("重试本次分享") { _, _ ->
@@ -587,17 +875,18 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         ++authAttempt
         confirmation?.dismiss()
-        fileCallback?.onReceiveValue(null)
-        web?.destroy()
+        historyWork?.removeObservers(this)
+        removeWebView(rendererGone = false)
         super.onDestroy()
     }
 
     companion object {
         private val authExecutor = Executors.newSingleThreadExecutor()
         private val shareExecutor = Executors.newSingleThreadExecutor()
-        private const val SHARE_HISTORY_ACTION = "app.incremind.mobile.SHOW_SHARE_HISTORY"
+        private val downloadExecutor = Executors.newSingleThreadExecutor()
         private const val SHARE_HISTORY_SHORTCUT = "share-history"
         private const val WORKBENCH_PATH = "/#view=workbench&project_id=inbox"
         private val RECEIPT_PATH = Regex("/#view=workbench&project_id=${opaqueId.pattern}&thread_id=${opaqueId.pattern}&turn_id=${opaqueId.pattern}")
+        private val WEEKLY_REVIEW_PATH = Regex("/#view=library&project_id=${opaqueId.pattern}&filter=weekly")
     }
 }

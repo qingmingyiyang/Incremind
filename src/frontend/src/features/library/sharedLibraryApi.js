@@ -1,6 +1,6 @@
 import { productFetch, deviceIdentity, isDeviceIdentity, userStorageKey } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 
 const names = { insight: 'insights', summary: 'summaries', note: 'notes', source: 'sources' };
 const part = encodeURIComponent;

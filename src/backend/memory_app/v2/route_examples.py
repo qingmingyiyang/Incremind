@@ -5,7 +5,7 @@ from backend.recognition import RecognitionConflict
 from ..transaction_records import TransactionRecords
 from ..workspace_contracts import _now
 from .links import InsightLinks
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .privacy import is_private_project
 
 EXAMPLES = 'v2_route_examples'
@@ -142,7 +142,7 @@ class RouteExamples:
             payload={'project_id': row.payload['project_id'], 'content': row.payload['text']}) for row in candidates]
         anchor = SimpleNamespace(object_id='route-example-query', revision=1,
             payload={'project_id': project_id, 'content': text})
-        policy = get('route_correction', version='@1')
+        policy = get('route_correction', version=PINNED_VERSIONS['route_correction_examples']['version'])
         scores, threshold = InsightLinks(self.records, None, self.models)._rank(project_id, anchor, entries,
             source_refs=lambda row: [], validate_current=validate, limit=len(entries), keyword_threshold=policy.keyword_threshold)
         validate()

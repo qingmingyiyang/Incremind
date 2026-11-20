@@ -101,7 +101,7 @@ def insight_vector_scores(query, project, scope, entries, question) -> dict[str,
         rendered = {item['id']: item['content'] for item in projected}
         wire_batch = None
         if query.origin_admission is not None:
-            from ..shared_rendered_preparation import RenderedEmbeddingBatch
+            from backend.recognition_retrieval.service import RenderedEmbeddingBatch
             wire_batch = RenderedEmbeddingBatch(projected)
             wire_entries = {entry['id']: entry for entry in entries if entry['id'] in snapshots}
         cache = SQLiteEmbeddingCache(str(query.execution_owner.records.database_path.parent / 'recognition-vectors.sqlite3'))

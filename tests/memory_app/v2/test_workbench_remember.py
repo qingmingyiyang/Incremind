@@ -14,6 +14,7 @@ from core.document_engine import SQLiteDocumentRepository
 from core.storage_provider import SQLiteStructuredRecordStore
 from backend.security.secrets import InMemorySecretStore
 from tests.memory_app.governed_model_fixture import GovernedModel
+from tests.memory_app.v2.real_app_fixture import real_group_http, observed_model_wires
 
 
 class Model(GovernedModel):
@@ -111,12 +112,17 @@ def test_full_chain_pending_confirm_drop_and_restart(env):
     assert env.model.calls == calls
 
 
-def test_inspiration_is_local_and_defaults_to_inbox(env):
-    result = post(env, text="灵感 原文证据", intent="inspiration")
+def test_inspiration_is_local_and_defaults_to_inbox(real_group_http):
+    _, records, http = real_group_http
+    with observed_model_wires() as calls:
+        response = http.post('/api/v2/workbench/turns', json={
+            'project_id': 'alpha', 'text': '灵感 原文证据', 'intent': 'inspiration'})
+        assert response.status_code == 200, response.text
+        result = response.json()
     insight = result["turn"]["receipt"]["inspiration"]["insight"]
-    assert insight["state"] == "pending" and env.model.calls == 0
-    assert env.records.read("recognition_candidates", insight["id"]).payload["project_id"] == "inbox"
-    assert env.http.get(f"/api/v2/workbench/threads/{result['thread_id']}?project_id=inbox").status_code == 200
+    assert insight["state"] == "pending" and calls == []
+    assert records.read("recognition_candidates", insight["id"]).payload["project_id"] == "inbox"
+    assert http.get(f"/api/v2/workbench/threads/{result['thread_id']}?project_id=inbox").status_code == 200
 
 
 def test_tag_resolves_project_name_and_scene(env):
@@ -239,7 +245,7 @@ def test_lazy_availability_check_runs_outside_event_loop(env, monkeypatch):
 
 
 def test_direct_organization_without_availability_keeps_egress_gate(env):
-    from backend.memory_app.v2.workbench import install_workbench_routes
+    from backend.memory_app.v2 import install_workbench_routes
     from tests.memory_app.v2.test_workbench_do_agents import Organization
     organization = Organization()
     app = FastAPI()
@@ -256,34 +262,43 @@ def test_direct_organization_without_availability_keeps_egress_gate(env):
     assert organization.calls == [] and env.model.calls == 0
 
 
-def test_confirm_drop_scope_revision_and_alias_safety(env):
-    candidate = post(env, intent="inspiration")["turn"]["receipt"]["inspiration"]["insight"]
+def test_confirm_drop_scope_revision_and_alias_safety(real_group_http):
+    _, records, http = real_group_http
+    response = http.post('/api/v2/workbench/turns', json={
+        'project_id': 'alpha', 'text': '原文证据', 'intent': 'inspiration'})
+    assert response.status_code == 200, response.text
+    candidate = response.json()["turn"]["receipt"]["inspiration"]["insight"]
     url = f"/api/v2/library/insights/{candidate['id']}"
-    assert env.http.post(url + "/confirm", json={"project_id": "alpha", "expected_revision": 1}).status_code == 404
-    assert env.http.post(url + "/confirm", json={"project_id": "inbox", "expected_revision": 2}).status_code == 409
-    confirmed = env.http.post(url + "/confirm", json={"project_id": "inbox", "expected_revision": 1})
+    assert http.post(url + "/confirm", json={"project_id": "alpha", "expected_revision": 1}).status_code == 404
+    assert http.post(url + "/confirm", json={"project_id": "inbox", "expected_revision": 2}).status_code == 409
+    confirmed = http.post(url + "/confirm", json={"project_id": "inbox", "expected_revision": 1})
     assert confirmed.status_code == 200
-    assert env.http.post(url + "/drop", json={"project_id": "inbox", "expected_revision": 1}).status_code == 409
-    assert env.http.post(url + "/confirm", json={"project_id": "inbox", "expected_revision": 1}).status_code == 409
-    assert len(env.records.list("recognitions")) == 1
+    assert http.post(url + "/drop", json={"project_id": "inbox", "expected_revision": 1}).status_code == 409
+    assert http.post(url + "/confirm", json={"project_id": "inbox", "expected_revision": 1}).status_code == 409
+    assert len(records.list("recognitions")) == 1
 
 
-def test_unknown_and_ambiguous_tags_have_no_side_effects(env):
-    env.http.post("/api/v2/projects", json={"name": "同名"})
-    env.http.post("/api/v2/projects", json={"name": "同名"})
+def test_unknown_and_ambiguous_tags_have_no_side_effects(real_group_http):
+    _, records, http = real_group_http
+    http.post("/api/v2/projects", json={"name": "同名"})
+    http.post("/api/v2/projects", json={"name": "同名"})
     for text, code in [("#未知/阅读 原文", 404), ("#同名/阅读 原文", 409)]:
-        response = env.http.post("/api/v2/workbench/turns", json={"project_id": "alpha", "text": text})
+        response = http.post("/api/v2/workbench/turns", json={"project_id": "alpha", "text": text})
         assert response.status_code == code
-    assert env.records.list("v2_turns") == () and env.records.list("workspace_items") == ()
-    assert env.records.list("recognition_experiences") == ()
+    assert records.list("v2_turns") == () and records.list("workspace_items") == ()
+    assert records.list("recognition_experiences") == ()
 
 
-def test_builtin_tags_are_unambiguous_even_before_project_discovery(env):
-    env.http.post("/api/v2/projects", json={"name": "我"})
-    assert env.http.post("/api/v2/workbench/turns", json={"text": "#我 灵感 内容"}).status_code == 409
-    result = post(env, text="#me 灵感 内容")
-    assert env.http.get(f"/api/v2/workbench/threads/{result['thread_id']}?project_id=me").status_code == 200
-    assert env.model.calls == 0
+def test_builtin_tags_are_unambiguous_even_before_project_discovery(real_group_http):
+    _, _, http = real_group_http
+    with observed_model_wires() as calls:
+        http.post("/api/v2/projects", json={"name": "我"})
+        assert http.post("/api/v2/workbench/turns", json={"text": "#我 灵感 内容"}).status_code == 409
+        response = http.post('/api/v2/workbench/turns', json={'project_id': 'alpha', 'text': '#me 灵感 内容'})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert http.get(f"/api/v2/workbench/threads/{result['thread_id']}?project_id=me").status_code == 200
+    assert calls == []
 
 
 def test_default_tag_works_in_empty_project_registry_and_rejects_name_ambiguity(env):

@@ -3,7 +3,7 @@ import json
 import zlib
 
 from backend.shared.secret_detection import REDACTED_SECRET, redact_secrets
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 def _json(text):
@@ -76,7 +76,7 @@ class ConversationRecorder:
         self._protocol = None
         self._policy = None
         try:
-            self._policy = get('proxy_record', version='@1')
+            self._policy = get('proxy_record', version=PINNED_VERSIONS['proxy_record']['version'])
             if (not isinstance(credentials, (tuple, list)) or len(credentials) > self._policy.max_credentials
                     or any(not isinstance(value, str) or not value
                         or len(value) > self._policy.max_credential_characters for value in credentials)):

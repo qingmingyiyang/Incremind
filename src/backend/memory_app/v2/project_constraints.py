@@ -7,11 +7,11 @@ import re
 from backend.recognition import WorkScope
 from ..constraints import ProjectConstraintError, ProjectConstraintService
 from ..transaction_records import TransactionRecords
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 SCOPES = 'v2_constraint_scopes'
-VERSION = '@1'
+VERSION = PINNED_VERSIONS['constraint_scope']['version']
 _NAMESPACE = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 
 

@@ -36,6 +36,7 @@ from core.storage_provider import JsonObjectStore, SQLiteStructuredRecordStore
 
 
 from tests.memory_app.governed_model_fixture import GovernedModel
+from tests.memory_app.v2.test_model_controls import real_app
 
 
 def _complete_chunked_video_draft(model, source, validate_current, local_model):
@@ -166,37 +167,26 @@ def test_chunk_merge_rejects_invented_evidence_id():
         _complete_chunked_video_draft(InventingModel(), source, lambda: None, False)
 
 
-def test_long_video_corrects_repeated_quote_without_guessing_its_position():
+def _provided_draft(quote):
+    return {'title': '人工整理稿', 'summary': '人工核对的摘要。', 'topics': [],
+        'facts': [{'text': '原文事实', 'evidence': {'quote': quote}}], 'todos': [],
+        'uncertainties': [], 'people': [], 'dates': [], 'suggestions': []}
+
+
+def test_long_video_repeated_quote_retains_first_stored_source_position():
     source = "".join(f"唯一标记{index:03d}。重复短句。" + "正文" * 55 + "。" for index in range(80))
-    calls = []
-
-    class QuoteModel:
-        def complete(self, messages, *, max_tokens, validate_current=None, timeout_seconds=None):
-            if validate_current:
-                validate_current()
-            calls.append((messages, timeout_seconds))
-            if "当前仅处理全文第" in messages[0]["content"]:
-                chunk_text = messages[1]["content"]
-                quote = "重复短句" if len(messages) == 2 and len(calls) == 1 else re.search(r"唯一标记\d{3}", chunk_text).group()
-                return json.dumps({
-                    "summary": "片段摘要", "topics": [],
-                    "facts": [{"text": "原文标记", "evidence": {"quote": quote}}],
-                    "todos": [], "uncertainties": [],
-                }, ensure_ascii=False), {"model": "fixture", "usage": {"total_tokens": 3}}
-            return json.dumps({
-                "title": "整体标题", "summary": "整体摘要", "topics": [],
-                "uncertainties": [], "people": [], "dates": [], "suggestions": [],
-                "fact_ids": ["facts-1-1"], "todo_ids": [],
-            }, ensure_ascii=False), {"model": "fixture", "usage": {"total_tokens": 3}}
-
-    draft, meta = _complete_chunked_video_draft(QuoteModel(), source, lambda: None, False)
-    assert len(calls) == len(_video_source_chunks(source)) + 2
-    assert len(calls[1][0]) == 3  # correction is bounded to one extra request
-    evidence = draft["facts"][0]["evidence"]
-    assert evidence["quote"].startswith("唯一标记")
-    assert source[evidence["start"]:evidence["end"]] == evidence["quote"]
-    assert meta["usage"]["total_tokens"] == 3 * len(calls)
-    assert all(1 <= timeout <= 120 for _messages, timeout in calls)
+    chunks = _video_source_chunks(source)
+    assert len(chunks) > 1
+    positions = []
+    for text, offset in chunks:
+        assert text.count('重复短句') > 1
+        draft = _draft(_provided_draft('重复短句'), text)
+        evidence = draft['facts'][0]['evidence']
+        assert evidence == {'start': text.index('重复短句'),
+            'end': text.index('重复短句') + len('重复短句'), 'quote': '重复短句'}
+        assert source[offset + evidence['start']:offset + evidence['end']] == evidence['quote']
+        positions.append(offset + evidence['start'])
+    assert len(set(positions)) == len(chunks)
 
 
 @pytest.mark.parametrize("first_response", ["not json", '{"summary":"缺少字段"}'])
@@ -274,23 +264,17 @@ def test_long_video_corrects_unknown_or_wrong_type_merge_candidate(bad_id):
     assert draft["facts"][0]["evidence"]["quote"] == "唯一证据"
 
 
-def test_long_video_persistent_ambiguous_quote_fails_after_one_correction():
+def test_long_video_unlocatable_entries_are_dropped_while_valid_source_is_retained():
     source = "重复短句。" * 900
-    calls = 0
-
-    class AmbiguousModel:
-        def complete(self, messages, *, max_tokens, validate_current=None, timeout_seconds=None):
-            nonlocal calls
-            calls += 1
-            if validate_current:
-                validate_current()
-            return json.dumps({"summary": "片段", "topics": [],
-                               "facts": [{"text": "重复内容", "evidence": {"quote": "重复短句"}}],
-                               "todos": [], "uncertainties": []}, ensure_ascii=False), {}
-
-    with pytest.raises(ValueError, match="model_response_invalid"):
-        _complete_chunked_video_draft(AmbiguousModel(), source, lambda: None, False)
-    assert calls == 2
+    provided = _provided_draft('重复短句')
+    provided['facts'].append({'text': '没有依据的条目', 'evidence': {'quote': '原文没有这句话'}})
+    provided['todos'] = [{'text': '缺少原文的待办', 'evidence': {'quote': '原文没有这项待办'}}]
+    draft = _draft(provided, source)
+    assert draft['facts'] == [{'text': '原文事实',
+        'evidence': {'start': 0, 'end': len('重复短句'), 'quote': '重复短句'}}]
+    assert draft['todos'] == []
+    assert draft['title'] == provided['title'] and draft['summary'] == provided['summary']
+    assert source[draft['facts'][0]['evidence']['start']:draft['facts'][0]['evidence']['end']] == '重复短句'
 
 
 @pytest.mark.parametrize(("elapsed", "timeouts"), [(40, [90, 50]), (91, [90])])
@@ -573,23 +557,25 @@ def test_old_source_without_document_is_queryable_in_its_project(tmp_path):
     }).json()["sources"] == []
 
 
-def test_old_source_change_during_answer_returns_retry_conflict(tmp_path):
-    store = JsonObjectStore(tmp_path / ".rebuild-data", namespace_id="recognition")
+def test_old_source_change_after_preparation_returns_retry_conflict(historical_budget_app):
+    http, _records = historical_budget_app
+    application = http.app
+    store = application.state.workspace_domains.query.source_store
     source = {"id": "old-source", "title": "Original material", "project_id": "alpha",
               "metadata": {"content": "Unique retained source sentence"}}
     store.write("sources", "old-source", source, expected_revision=0)
 
-    class ChangingSourceModel(Model):
-        def complete(self, messages, *, max_tokens, validate_current=None):
-            store.write("sources", "old-source", {**source, "title": "Revised material"}, expected_revision=1)
-            return super().complete(messages, max_tokens=max_tokens, validate_current=validate_current)
-
-    http, _ = client(tmp_path, ChangingSourceModel())
+    request = {'project_id': 'alpha', 'question': 'What does the retained source say?'}
+    preview = http.post('/api/workspace/v1/ask/preview', json=request)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['sources'][0]['id'] == 'old-source'
+    store.write("sources", "old-source", {**source, "title": "Revised material"}, expected_revision=1)
     response = http.post("/api/workspace/v1/ask", json={
-        "project_id": "alpha", "question": "What does the retained source say?",
+        **request, 'preview_id': preview.json()['preview_id'],
     })
     assert response.status_code == 409, response.text
     assert response.json()["detail"] == "source_changed_retry"
+    _assert_no_model_dispatches(application)
 
 
 def test_long_document_late_evidence_stays_in_search_preview_and_answer(tmp_path):
@@ -652,9 +638,9 @@ def test_long_legacy_source_late_evidence_uses_same_source_offsets(tmp_path):
     assert answer.json()["sources"][0]["windows"] == source["windows"]
 
 
-def test_search_unicode_single_character_and_long_tail_word_have_visible_snippets(tmp_path):
-    http, records = client(tmp_path)
-    documents = SQLiteDocumentRepository(records, namespace_id="recognition")
+def test_search_unicode_single_character_and_long_tail_word_have_visible_snippets(real_app):
+    application, http, _root = real_app
+    documents = application.state.recognition_documents
     for term in ("税", "🙂", "é", "x" * 190):
         document = documents.create(DocumentDraft(
             title="Neutral document", document_type="legacy", markdown="a" * 5200 + term,
@@ -758,6 +744,21 @@ def test_remote_ask_runs_directly_and_retains_single_frozen_preview_execution(tm
     assert "unique remote excerpt" not in json.dumps(receipt)
 
 
+def _set_remote_model_without_credentials(application, model):
+    models = application.state.recognition_models
+    result = models.update('generation', {'provider': 'openai', 'base_url': 'https://api.deepseek.com/v1',
+        'model': model, 'allow_remote': True, 'enabled': True,
+        'expected_revision': models.public_for_purpose('generation')['revision']})
+    assert result['has_api_key'] is False
+    return result
+
+
+def _assert_no_model_dispatches(application):
+    with application.state.ai_turn_store._connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM ai_turn_events WHERE json_extract(event_json,'$.type')=?",
+            ('model.attempt.dispatched',)).fetchone()[0] == 0
+
+
 def test_remote_ask_source_eligibility_and_model_drift_block_wire(tmp_path):
     class RemoteAskModel(Model):
         revision = 1
@@ -807,31 +808,20 @@ def test_remote_ask_source_eligibility_and_model_drift_block_wire(tmp_path):
                                                    "remote_processing_consent": True}).json()["detail"] == "ask_preview_used"
 
 
-def test_local_ask_switching_to_remote_after_preparation_stops_before_wire(tmp_path):
-    class SwitchingAskModel(Model):
-        remote = False
-        wire_calls = 0
-
-        def public(self):
-            return {"generation": {"provider": "openai", "base_url":
-                                    "https://api.example.test/v1" if self.remote else "http://127.0.0.1:8000/v1",
-                                    "model": "test-model", "revision": 2 if self.remote else 1}}
-
-        def complete(self, messages, *, max_tokens, validate_current=None):
-            self.remote = True
-            if validate_current:
-                validate_current()
-            self.wire_calls += 1
-            return super().complete(messages, max_tokens=max_tokens)
-
-    model = SwitchingAskModel()
-    http, records = client(tmp_path, model)
-    SQLiteDocumentRepository(records, namespace_id="recognition").create(DocumentDraft(
+def test_local_ask_switching_to_remote_after_preparation_stops_before_wire(historical_budget_app):
+    http, records = historical_budget_app
+    application = http.app
+    application.state.recognition_documents.create(DocumentDraft(
         title="Local evidence", document_type="legacy", markdown="local evidence text",
         source_refs=({"source_id": "qa-local-source", "locator": "text:0:1"},), project_id="alpha"))
-    answer = http.post("/api/workspace/v1/ask", json={"project_id": "alpha", "question": "local evidence"})
+    request = {'project_id': 'alpha', 'question': 'local evidence'}
+    preview = http.post('/api/workspace/v1/ask/preview', json=request)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['execution_location'] == 'local'
+    _set_remote_model_without_credentials(application, 'deepseek-chat')
+    answer = http.post("/api/workspace/v1/ask", json={**request, 'preview_id': preview.json()['preview_id']})
     assert answer.status_code == 409 and answer.json()["detail"] == "ask_model_target_changed"
-    assert model.wire_calls == 0
+    _assert_no_model_dispatches(application)
 
 
 def test_model_failure_is_persisted_and_retryable(tmp_path):
@@ -942,20 +932,29 @@ def test_local_generation_switch_to_remote_before_snapshot_is_rejected_without_e
     assert model.wire_calls == 0
 
 
-def test_link_local_address_and_unverified_draft_are_rejected(tmp_path):
-    http, _ = client(tmp_path)
+def test_link_local_address_is_rejected_and_unlocatable_draft_entries_are_dropped(real_app):
+    application, http, _root = real_app
     assert http.post("/api/workspace/v1/items/link", json={"url": "http://127.0.0.1/private"}).status_code == 400
     item = http.post("/api/workspace/v1/items/text", json={"text": "原文证据"}).json()
-    ready = http.post(f"/api/workspace/v1/items/{item['id']}/process", json={}).json()
-    draft = ready["draft"]
+    original = _draft(_provided_draft('原文'), '原文证据')
+    ready = application.state.workspace_domains.items.update(item['id'], 'default', {'staged'},
+        status='ready', draft=original)
+    draft = {**original, 'facts': [{'text': '原文事实', 'evidence': {**original['facts'][0]['evidence']}}]}
     draft["facts"][0]["evidence"]["quote"] = "伪造依据"
-    assert http.put(f"/api/workspace/v1/items/{item['id']}/draft", json={
+    saved = http.put(f"/api/workspace/v1/items/{item['id']}/draft", json={
         **draft, "expected_revision": ready["revision"],
-    }).status_code == 422
+    })
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['draft']['facts'] == []
+    assert saved.json()['draft']['title'] == original['title']
+    assert saved.json()['draft']['summary'] == original['summary']
+    retained = application.state.recognition_records.read('workspace_items', item['id'])
+    assert retained.payload['source_text'] == '原文证据'
+    assert retained.payload['draft']['facts'] == []
 
 
-def test_audio_without_local_model_fails_explicitly(tmp_path):
-    http, _ = client(tmp_path)
+def test_audio_without_local_model_fails_explicitly(real_app):
+    _application, http, _root = real_app
     result = http.post("/api/workspace/v1/items/file", data={"project_id": "default"},
                        files={"file": ("sample.ogg", b"OggS-test", "audio/ogg")})
     assert result.status_code == 200
@@ -1444,8 +1443,8 @@ def test_audio_upload_uses_real_cloud_dispatch_contract_with_stubbed_http(tmp_pa
     assert store.list("sources") == ()
 
 
-def test_browser_recording_webm_is_accepted(tmp_path):
-    http, _ = client(tmp_path)
+def test_browser_recording_webm_is_accepted(real_app):
+    _application, http, _root = real_app
     result = http.post("/api/workspace/v1/items/file", data={"project_id": "alpha"},
                        files={"file": ("recording.webm", b"webm-test", "audio/webm")})
     assert result.status_code == 200
@@ -1752,6 +1751,15 @@ def _condition_for_token_size(item, target):
     return condition
 
 
+@pytest.fixture
+def historical_budget_app(real_app):
+    from backend.memory_app.v2.policies import override
+    application, http, _root = real_app
+    # 74005fce 保留显式历史合同；固定窗口检查不改变当前默认策略。
+    with override(compose='@13', ladder='@5', retrieve='@3', rerank='@1'):
+        yield http, application.state.recognition_records
+
+
 @pytest.mark.parametrize("remaining,reason", [
     (-1, "recognition_evidence_budget_insufficient"),
     (0, "recognition_evidence_budget_insufficient"),
@@ -1760,10 +1768,9 @@ def _condition_for_token_size(item, target):
     (21, "recognition_evidence_budget_insufficient"),
     (22, None),
 ])
-def test_ask_conditions_budget_boundaries_keep_complete_evidence(tmp_path, remaining, reason):
+def test_ask_conditions_budget_boundaries_keep_complete_evidence(historical_budget_app, remaining, reason):
     from backend.memory_app.context_adapter import format_recognition_content
-    model = Model()
-    http, records = client(tmp_path, model)
+    http, records = historical_budget_app
     item = _published_conditional_recognition(records, "alphaomega extra proof", [])
     from backend.memory_app.v2.budget import WINDOW_TOKENS, text_tokens
     condition = _condition_for_token_size(item, WINDOW_TOKENS + 22 - remaining)
@@ -1829,9 +1836,9 @@ def test_ask_rejects_condition_revision_changed_after_preview(tmp_path):
     ("不可以上线，因为尚未通过安全核验。", 4),
     ("alphaomega可以执行。例外：生产环境禁止执行。", 15),
 ])
-def test_ask_never_truncates_recognition_meaning_to_make_room_for_conditions(tmp_path, content, remaining):
+def test_ask_never_truncates_recognition_meaning_to_make_room_for_conditions(historical_budget_app, content, remaining):
     from backend.memory_app.context_adapter import format_recognition_content
-    http, records = client(tmp_path)
+    http, records = historical_budget_app
     item = _published_conditional_recognition(records, content, [])
     from backend.memory_app.v2.budget import WINDOW_TOKENS
     condition = _condition_for_token_size(item, WINDOW_TOKENS + remaining)
@@ -1847,9 +1854,9 @@ def test_ask_never_truncates_recognition_meaning_to_make_room_for_conditions(tmp
 
 
 @pytest.mark.parametrize("size", [1200, 1201])
-def test_ask_keeps_unconditional_recognition_whole_or_excludes_it(tmp_path, size):
+def test_ask_keeps_unconditional_recognition_whole_or_excludes_it(historical_budget_app, size):
     from backend.memory_app.context_adapter import format_recognition_content
-    http, records = client(tmp_path)
+    http, records = historical_budget_app
     item = _published_conditional_recognition(records, "alphaomega", [])
     from backend.memory_app.v2.budget import text_tokens, WINDOW_TOKENS
     base = item.retrieval_projection()

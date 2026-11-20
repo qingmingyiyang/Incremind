@@ -19,7 +19,7 @@ from ..mcp import _error, _input_schema, _tools, _SAFE_ERRORS
 from ..server_jobs import retain_until_finished
 from .native_mcp_scope import NativeMcpError, native_request
 from .native_mcp_scope import SCOPES
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 _INVOCATION = ContextVar('native_mcp_http_invocation', default=None)
@@ -153,7 +153,7 @@ class NativeMcp:
             request = Request(scope, receive)
             async for chunk in request.stream():
                 size += len(chunk)
-                if size > get('native_mcp_auth', version='@1')()['tool_body_bytes']:
+                if size > get('native_mcp_auth', version=PINNED_VERSIONS['native_mcp_auth']['version'])()['tool_body_bytes']:
                     return await JSONResponse({'detail': 'native_mcp_request_too_large'}, status_code=413)(scope, receive, send)
                 chunks.append(chunk)
             body = b''.join(chunks)

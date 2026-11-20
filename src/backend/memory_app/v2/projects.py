@@ -66,13 +66,18 @@ def create_named_project(records, name):
     """Register one new ordinary project; an existing ordinary project with the same name is reused."""
     name = _name(name, "name")
     with records.begin() as tx:
-        for row in tx.list(_PROJECTS):
-            if row.payload["name"] == name and row.object_id not in _BUILTINS and row.object_id != "default":
-                return row.object_id
-        project_id = "project-" + uuid4().hex
-        tx.put(_PROJECTS, project_id, {"name": name, "scenes": [], "private": False, "builtin": None},
-               expected_revision=0)
+        project_id = create_named_project_in_transaction(tx, name)
         tx.commit()
+    return project_id
+
+
+def create_named_project_in_transaction(tx, name):
+    name = _name(name, 'name')
+    for row in tx.list(_PROJECTS):
+        if row.payload['name'] == name and row.object_id not in _BUILTINS and row.object_id != 'default':
+            return row.object_id
+    project_id = 'project-' + uuid4().hex
+    tx.put(_PROJECTS, project_id, {'name': name, 'scenes': [], 'private': False, 'builtin': None}, expected_revision=0)
     return project_id
 
 

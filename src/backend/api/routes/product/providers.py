@@ -36,7 +36,7 @@ router = APIRouter(tags=["rebuild-product-core"])
 DEFAULT_DEEPSEEK_ENDPOINT_URL = "https://api.deepseek.com/chat/completions"
 
 
-DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
 
 
 @router.get("/api/rebuild/provider-boundary")

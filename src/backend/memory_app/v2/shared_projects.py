@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from contextlib import nullcontext
 from datetime import datetime, timezone
-import re
 from uuid import uuid4
 
+from ..workspace_contracts import SharedProjectError as SharedProjectError, segment as segment
 from .server_users import current_caller, enabled_user
 
 PROJECTS = 'shared_projects'
@@ -15,20 +15,7 @@ OPERATIONS = 'shared_project_operations'
 CANCELLED = 'shared_project_cancelled_operations'
 ACTIVITY = 'v2_shared_activity'
 ATTRIBUTION = 'v2_shared_writes'
-_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\Z')
 _ROLES = {'owner', 'member', 'viewer'}
-
-
-class SharedProjectError(ValueError):
-    def __init__(self, code, *, status=400, operation_id=None):
-        super().__init__(code)
-        self.status, self.operation_id = status, operation_id
-
-
-def segment(value):
-    if not isinstance(value, str) or not _ID.fullmatch(value):
-        raise SharedProjectError('shared_identity_invalid')
-    return value
 
 
 def name(value):

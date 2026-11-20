@@ -11,22 +11,27 @@ env = _env
 
 
 @pytest.mark.parametrize(
-    'layer,temporal,validity,historical',
+    'layer,temporal,validity,historical,validity_label',
     [
         ('L3', True, {'valid_from': '2026-03-12T00:00:00+08:00',
-                       'valid_until': '2026-06-12T00:00:00+08:00'}, True),
+                       'valid_until': '2026-06-12T00:00:00+08:00'}, True, '2026-03-12 至 2026-06-12'),
         ('L3', True, {'valid_from': '2026-10-05T00:00:00+08:00',
-                       'valid_until': None}, False),
+                       'valid_until': None}, False, '2026-10-05 起，作答时有效'),
         ('L3', False, {'valid_from': '2026-03-12T00:00:00+08:00',
-                        'valid_until': '2026-06-12T00:00:00+08:00'}, False),
+                        'valid_until': '2026-06-12T00:00:00+08:00'}, False, None),
         ('L3', False, {'valid_from': '2026-10-05T00:00:00+08:00',
-                        'valid_until': None}, False),
-        ('L3', True, {}, False),
+                        'valid_until': None}, False, None),
+        ('L3', True, {}, False, None),
         ('L2', True, {'valid_from': '2026-03-12T00:00:00+08:00',
-                       'valid_until': '2026-06-12T00:00:00+08:00'}, False),
+                       'valid_until': '2026-06-12T00:00:00+08:00'}, False, None),
+        ('L3', True, {'valid_from': '2026-03-11T16:00:00Z',
+                       'valid_until': '2026-06-11T16:00:00Z'}, True, '2026-03-12 至 2026-06-12'),
+        ('L3', True, {'valid_from': '2026-06-12T00:00:00+08:00',
+                       'valid_until': '2026-03-12T00:00:00+08:00'}, True, None),
+        ('L3', True, {'valid_from': '2026-06-12T00:00:00'}, False, None),
     ],
 )
-def test_receipt_marks_only_historical_superseded_recognitions(layer, temporal, validity, historical):
+def test_receipt_marks_only_historical_superseded_recognitions(layer, temporal, validity, historical, validity_label):
     plan = {'trace': [], 'profile': {'count': 0}}
     chosen = [{'layer': layer, 'entry': {'id': 'recognition-q49-march',
                                         'document_id': 'document-q49-march'},
@@ -44,11 +49,17 @@ def test_receipt_marks_only_historical_superseded_recognitions(layer, temporal, 
         assert citation.get('historical') is True
     else:
         assert 'historical' not in citation
+    if validity_label is None:
+        assert 'validity_label' not in citation
+    else:
+        assert citation['validity_label'] == validity_label
     assert citation['n'] == 1
+    assert citation['title'] == result['sources'][0]['title']
+    assert receipt['answer'] == result['answer']
     assert citation['quote'] == result['sources'][0]['excerpt']
     assert citation['locator'] == {
         'coordinate_space': result['sources'][0]['coordinate_space'],
-        'windows': result['sources'][0]['windows'],
+        'windows': [{'start': 0, 'end': 11, 'seconds': None}],
     }
     assert (plan, chosen, result) == original
 

@@ -87,7 +87,7 @@ def read_origin_item(request, item, *, actor_user_id, personal):
             from .shared_rendered_input import read_rendered_capsule
             read_rendered_capsule(request, auxiliary, reference=reference)
         if search_input:
-            from .shared_search_input import validate_search_input_shape
+            from .task_search_admission import validate_search_input_shape
             if rendered or auxiliary['purpose'] != 'search' or auxiliary['selection'].get('schema_version') != 2:
                 raise RecognitionConflict('material_origin_auxiliary_changed')
             validate_search_input_shape(request, auxiliary['search_input'])

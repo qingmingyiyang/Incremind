@@ -1,6 +1,6 @@
 import { productFetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 import { readSharedCommands, saveSharedCommand, clearSharedCommand } from '../shared-projects/sharedProjectCommands';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

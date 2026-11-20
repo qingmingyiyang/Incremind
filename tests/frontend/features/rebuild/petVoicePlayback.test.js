@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { calculateRms, startPetVoicePlayback } from "@src/features/rebuild/petVoicePlayback";
+import { calculateRms, startPetVoicePlayback } from "@src/features/companion/petVoicePlayback";
 
 function wav() {
   const bytes = new Uint8Array(44);

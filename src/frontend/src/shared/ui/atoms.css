@@ -16,8 +16,18 @@
 .ui-filter-bar { gap: 24px; padding: 12px 0 8px; }
 .ui-filter { min-height: 32px; display: flex; align-items: center; gap: 8px; font-size: 14px; border-bottom: 1.5px solid transparent; }
 .ui-filter[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+/* 分段控件：--sunk 底，选中项 --panel 底；同 Button 的按下回弹 */
+.ui-filter-bar.ui-filter-bar-segmented { display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 2px; margin: 16px 0 4px; max-width: 100%; box-sizing: border-box; background: var(--sunk); border-radius: var(--r-control); }
+.ui-filter-bar-segmented .ui-filter { min-height: 40px; padding: 0 14px; border-bottom: 0; color: var(--ink2); font-size: 13px; transition: transform 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out; }
+.ui-filter-bar-segmented .ui-filter:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--ink); background: color-mix(in srgb, var(--panel) 50%, var(--sunk)); }
+.ui-filter-bar-segmented .ui-filter[aria-pressed="true"] { background: var(--panel); color: var(--ink); }
+.ui-filter-bar-segmented .ui-filter:active:not(:disabled) { transform: scale(.97); }
+.ui-filter-bar-segmented .ui-filter:disabled { cursor: default; opacity: .5; }
+@media (prefers-reduced-motion: reduce) { .ui-filter-bar-segmented .ui-filter:active:not(:disabled) { transform: none; } }
 .ui-row { display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 0 12px; border-bottom: 1px solid var(--line); }
-.ui-row:hover, .ui-row.is-selected { background: var(--sunk); }
+/* 只读行（Row readOnly 渲染为 span）悬停无变化，保持默认光标 */
+.ui-row:not(:has(> span.ui-row-open)):hover, .ui-row.is-selected { background: var(--sunk); }
+span.ui-row-open { cursor: default; }
 .ui-row-open { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; flex: 1; min-width: 0; text-align: left; padding: 12px 0; }
 .ui-row-title { font-size: 16px; color: var(--ink); overflow-wrap: anywhere; }
 .ui-row-sub { font-size: 13px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -28,11 +38,33 @@
 .ui-breadcrumb button { min-height: 36px; padding: 4px; }
 .ui-breadcrumb button[aria-current="step"] { color: var(--red); }
 .ui-breadcrumb-separator { color: var(--line2); }
-.ui-switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; padding: 0; border: 0; border-radius: var(--r-panel); background: var(--line2); cursor: pointer; }
-.ui-switch > span { position: absolute; width: 16px; height: 16px; left: 4px; top: 3px; border-radius: 999px; background: var(--panel); }
+.ui-switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; padding: 0; border: 0; border-radius: var(--r-panel); background: var(--line2); cursor: pointer; transition: background-color 150ms ease-out; }
+/* 开关本体 22px 高，用透明伪元素把可点区域补到 40px（手机 44px） */
+.ui-switch::before { content: ""; position: absolute; inset: -9px 0; }
+.ui-switch > span { position: absolute; width: 16px; height: 16px; left: 4px; top: 3px; border-radius: 999px; background: var(--panel); transition: left 150ms ease-out, background-color 150ms ease-out; }
 .ui-switch[aria-checked="true"] { background: var(--red); }
 .ui-switch[aria-checked="true"] > span { left: 20px; background: var(--on-red); }
+.ui-switch:hover:not(:disabled) { background: color-mix(in srgb, var(--line2) 86%, var(--ink)); }
+.ui-switch[aria-checked="true"]:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 86%, var(--ink)); }
 .ui-switch:disabled { cursor: default; opacity: .5; }
 .ui-layer-tab:focus-visible, .ui-filter:focus-visible, .ui-row-open:focus-visible, .ui-breadcrumb button:focus-visible, .ui-switch:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
 
-@media(max-width:759px){.ui-layer-tabs{gap:20px}.ui-layer-tab{font-size:19px;gap:4px}.ui-filter-bar{gap:12px}.ui-filter{font-size:13px;gap:4px}}
+/* 控件四种可点样子（DESIGN 第 7 节七种样子）：悬停、按下、键盘焦点、停用；按下缩到 .97，120ms ease-out 弹回 */
+.ui-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; min-height: 40px; max-width: 100%; padding: 0 16px; border: 1px solid transparent; border-radius: var(--r-control); background: transparent; color: var(--ink); font: 14px var(--sans); cursor: pointer; transition: transform 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, text-decoration-color 120ms ease-out; }
+.ui-button-primary { border-color: var(--red); background: var(--red); color: var(--on-red); }
+.ui-button-primary:hover:not(:disabled) { border-color: color-mix(in srgb, var(--red) 86%, var(--ink)); background: color-mix(in srgb, var(--red) 86%, var(--ink)); }
+.ui-button-outline { border-color: var(--line2); }
+.ui-button-outline:hover:not(:disabled) { background: var(--sunk); }
+.ui-button-row { display: flex; width: 100%; justify-content: flex-start; padding: 0 12px; text-align: left; }
+.ui-button-row:hover:not(:disabled) { background: var(--sunk); }
+.ui-button-label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ui-button-arrow { flex: none; color: var(--muted); }
+.ui-button-link { padding: 0; font: inherit; color: var(--ink2); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line2); }
+.ui-button-link:hover:not(:disabled) { color: var(--ink); text-decoration-color: var(--ink); }
+.ui-button-primary:active:not(:disabled), .ui-button-outline:active:not(:disabled), .ui-button-row:active:not(:disabled), .ui-button-link:active:not(:disabled) { transform: scale(.97); }
+.ui-button-primary:focus-visible, .ui-button-outline:focus-visible, .ui-button-row:focus-visible, .ui-button-link:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.ui-button-primary:disabled, .ui-button-outline:disabled, .ui-button-row:disabled, .ui-button-link:disabled { cursor: default; opacity: .5; }
+/* 减少动态效果时取消缩放，保留颜色变化 */
+@media (prefers-reduced-motion: reduce) { .ui-button-primary:active:not(:disabled), .ui-button-outline:active:not(:disabled), .ui-button-row:active:not(:disabled), .ui-button-link:active:not(:disabled) { transform: none; } }
+
+@media(max-width:759px){.ui-layer-tabs{gap:20px}.ui-layer-tab{font-size:19px;gap:4px}.ui-filter-bar{gap:12px}.ui-filter{font-size:13px;gap:4px}.ui-filter-bar-segmented .ui-filter{min-height:44px}.ui-button{min-height:44px}.ui-switch::before{inset:-11px 0}}

@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { deviceIdentity, isDeviceIdentity, userStorageKey } from '../../shared/api/deviceTransport';
 import { formatBytes } from '../../shared/lib/formatBytes';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
-import { cancelUnreceivedBackupImport, downloadMemorySnapshot, importMemorySnapshot, loadBackupImport, newBackupCommand } from '../rebuild/localMemoryVaultApi';
+import { cancelUnreceivedBackupImport, downloadMemorySnapshot, importMemorySnapshot, loadBackupImport, newBackupCommand } from './localMemoryVaultApi';
 import { canResendBackupFile, createBackupCommand, isBackupCommandSettled, readBackupCommands, saveBackupCommand, settleBackupCommand } from './backupCommands';
 
 const storageKey = name => userStorageKey(`${name}:${globalThis.electronAPI?.backendBaseUrl || globalThis.location?.origin || ''}`);
 
-export function BackupImportButton({ scopeKey, blocked, onImported, onBusyChange }) {
+export function BackupImportButton({ scopeKey, blocked, onImported, onBusyChange, focusOnOpen = false }) {
   const key = storageKey('backup-import-operations'), legacyKey = storageKey('backup-import-command');
   const [initial] = useState(() => {
     try { return { commands: readBackupCommands(key, 'import', legacyKey), error: '' }; }
@@ -18,8 +18,15 @@ export function BackupImportButton({ scopeKey, blocked, onImported, onBusyChange
   const [journalError, setJournalError] = useState(initial.error), [count, setCount] = useState(initial.commands.length);
   const [readEpoch, setReadEpoch] = useState(0);
   const input = useRef(null), file = useRef(null), request = useRef(null), phaseRef = useRef(phase);
+  const trigger = useRef(null), pendingFocus = useRef(focusOnOpen);
   const gate = useRequestScope(scopeKey), scope = gate.scope;
   const busy = ['uploading', 'checking', 'finishing', 'cancelling'].includes(phase);
+  useEffect(() => {
+    if (!pendingFocus.current || blocked || busy || journalError) return;
+    pendingFocus.current = false;
+    trigger.current.focus();
+    trigger.current.scrollIntoView?.({ block: 'nearest' });
+  }, [blocked, busy, journalError]);
   function setPending(value) { pendingRef.current = value; setPendingState(value); }
   function changePhase(value) { phaseRef.current = value; setPhase(value); }
   function advance(terminal = 'idle', failure = '') {
@@ -154,7 +161,7 @@ export function BackupImportButton({ scopeKey, blocked, onImported, onBusyChange
   return <>
     <input ref={input} type="file" accept=".zip,application/zip" aria-label="选择备份归档" hidden
       onChange={event => upload(event.target.files?.[0])}/>
-    <button type="button" className="settings-support-button" disabled={blocked || busy || Boolean(journalError)}
+    <button ref={trigger} type="button" className="settings-support-button" disabled={blocked || busy || Boolean(journalError)}
       onClick={() => phase === 'not_accepted' && file.current?.id === pending?.id ? upload(file.current.file) : chooseFile()}>
       {phase === 'uploading' ? '导入中' : phase === 'cancelling' ? '取消核对中' : ['checking', 'finishing'].includes(phase) ? '核对中'
         : phase === 'not_accepted' ? file.current?.id === pending?.id ? '重试本次导入' : '取消本次导入' : '导入'}</button>

@@ -5,13 +5,19 @@ from backend.recognition import RecognitionConflict
 from core.ai_kernel.product_admission import ProductAdmissionItem, bundle_from_payload
 from .shared_auxiliary import PREPARED, SharedAuxiliaryTurn
 from .shared_rendered_preparation import _query_current
-from .shared_search_input import decision_facts, question_facts, current_search_input, validate_search_input_shape
+from .shared_search_input import decision_facts, question_facts, task_facts, current_search_input, validate_search_input_shape
 
 
 class SharedSearchTurn(SharedAuxiliaryTurn):
-    def __init__(self, query, *, parent, number, question, key, validate):
+    def __init__(self, query, *, parent, number, question, key, validate, task_source=None):
         _query_current(query)
-        if number == 0:
+        self.task_source = task_source
+        if task_source is not None:
+            fact = task_source.fact
+            request = task_facts(query, fact)
+            # 搜索只发送原任务文字，父任务材料仍单独核验。
+            materials = []
+        elif number == 0:
             fact, request = question_facts(query, parent, question, key)
             materials = []
         else:
@@ -33,6 +39,10 @@ class SharedSearchTurn(SharedAuxiliaryTurn):
             raise RecognitionConflict('shared_search_input_changed')
 
     def validate_wire_parent(self):
+        if self.task_source is not None:
+            self.task_source.validate()
+            self._current_input()
+            return
         from ..kernel.answer_turns import ACTIVE_ANSWER
         from ..kernel.ai_execution_control import execution_checkpoint
         from .search import _execution_records, _native_search_snapshot
@@ -75,6 +85,10 @@ def stage_search_wire(turn, control, policy):
     if type(turn) is not SharedSearchTurn:
         raise RecognitionConflict('search_execution_owner_changed')
     turn.validate_wire_parent()
+    freeze_search_wire(turn, control, policy)
+
+
+def freeze_search_wire(turn, control, policy):
     request, store = turn.request, turn.store
     route = store.get_immutable_payload(turn.turn_id, 'memory-model-route-v1')
     if route is None or route[1].get('purpose') != 'search':
@@ -122,7 +136,7 @@ def read_search_wire_facts(snapshot, request, route, output):
     return {'input': list(prepared), 'binding': list(binding), 'receipt_ref': completed[0]['data']['receipt_ref']}
 
 
-def find_shared_search_index(query, key):
+def find_shared_search_index(query, key, *, require_admitted=False):
     from .material_origin_admission import read_origin_item
     admission = query.origin_admission
     admission.validate_execution_owner()
@@ -146,6 +160,8 @@ def find_shared_search_index(query, key):
             raise RecognitionConflict('search_identity_conflicted')
         request = store.get_request(row.object_id)
         if request is None:
+            if require_admitted:
+                raise RecognitionConflict('task_web_search_not_completed')
             continue
         if request != row.payload['request']:
             raise RecognitionConflict('search_identity_conflicted')

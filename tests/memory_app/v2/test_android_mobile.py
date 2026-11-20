@@ -1,7 +1,6 @@
 import base64
 from datetime import datetime, timedelta, timezone
 import json
-from os import utime
 from pathlib import Path
 from shutil import copyfile
 from urllib.parse import quote
@@ -110,7 +109,7 @@ def test_mobile_certificate_identity_and_revoke(tmp_path_factory, monkeypatch):
     from backend.memory_app.app import create_server_app
 
     now = datetime.now(timezone.utc)
-    root_key, root_cert = _configure(tmp_path, monkeypatch, now)
+    root_key, root_cert = _configure(tmp_path, monkeypatch, now - timedelta(days=100))
     app = create_server_app(layout=DeploymentLayout('server', tmp_path / 'users/local-user', tmp_path))
     registry, users = app.state.device_registry, app.state.server_users
     paired = registry.exchange(registry.issue_pairing(user_id='local-user', actor='install')['code'], name='管理')
@@ -158,28 +157,37 @@ def test_mobile_certificate_identity_and_revoke(tmp_path_factory, monkeypatch):
         assert client.get(devices, headers={**mobile_headers, 'X-Chriptmas-Target-User': 'local-user'}).status_code == 401
         assert client.post('/api/v2/mobile/renew', headers=mobile_headers, json={}).json() == session
         assert client.post('/api/v2/mobile/renew', headers=admin_headers, json={}).status_code == 401
+        mobile = app.state.android_mobile
         revocations = app.state.android_mobile.attestation.revocations
+        renewal_time = datetime.now(timezone.utc).replace(microsecond=0)
+        session = mobile._sign(session['device_id'], user_id, device_key.public_key(), renewal_time - timedelta(days=61))
+        stored = registry.records.read(CERTS, session['device_id'])
+        with registry.records.begin() as tx:
+            tx.put(CERTS, session['device_id'], {**stored.payload, **session}, expected_revision=stored.revision)
+            tx.commit()
+        mobile_headers = {**mobile_headers, 'X-Incremind-Client-Cert': quote(session['certificate'])}
         previous = x509.load_pem_x509_certificate(session['certificate'].encode('ascii'))
-        renewal_time = previous.not_valid_after_utc - timedelta(days=29)
-        with monkeypatch.context() as timing:
-            timing.setattr(registry, 'clock', lambda: renewal_time)
-            utime(revocations, times=(renewal_time.timestamp(), renewal_time.timestamp()))
-            rotated = client.post('/api/v2/mobile/renew', headers=mobile_headers, json={})
-            assert rotated.status_code == 200, rotated.text
-            replacement = rotated.json()
-            current = x509.load_pem_x509_certificate(replacement['certificate'].encode('ascii'))
-            assert replacement['device_id'] == session['device_id'] and replacement['user_id'] == user_id
-            assert current.serial_number != previous.serial_number
-            assert current.public_key().public_numbers() == previous.public_key().public_numbers()
-            assert current.not_valid_after_utc == renewal_time + timedelta(days=90)
-            new_headers = {**mobile_headers, 'X-Incremind-Client-Cert': quote(replacement['certificate'])}
-            for headers in (mobile_headers, new_headers):
-                assert client.get(devices, headers=headers).status_code == 200
-                assert client.post('/api/v2/mobile/renew', headers=headers, json={}).json() == replacement
-            after_expiry = previous.not_valid_after_utc + timedelta(seconds=1)
-            timing.setattr(registry, 'clock', lambda: after_expiry)
-            assert client.get(devices, headers=mobile_headers).status_code == 401
-            assert client.get(devices, headers=new_headers).status_code == 200
+        assert previous.not_valid_after_utc == renewal_time + timedelta(days=29)
+        renewal_before = datetime.now(timezone.utc).replace(microsecond=0)
+        rotated = client.post('/api/v2/mobile/renew', headers=mobile_headers, json={})
+        assert rotated.status_code == 200, rotated.text
+        replacement = rotated.json()
+        current = x509.load_pem_x509_certificate(replacement['certificate'].encode('ascii'))
+        assert replacement['device_id'] == session['device_id'] and replacement['user_id'] == user_id
+        assert current.serial_number != previous.serial_number
+        assert current.public_key().public_numbers() == previous.public_key().public_numbers()
+        issued_at = current.not_valid_before_utc + timedelta(minutes=5)
+        assert renewal_before <= issued_at <= datetime.now(timezone.utc)
+        assert current.not_valid_after_utc == issued_at + timedelta(days=90)
+        new_headers = {**mobile_headers, 'X-Incremind-Client-Cert': quote(replacement['certificate'])}
+        for headers in (mobile_headers, new_headers):
+            assert client.get(devices, headers=headers).status_code == 200
+            assert client.post('/api/v2/mobile/renew', headers=headers, json={}).json() == replacement
+        expired = mobile._sign(session['device_id'], user_id, device_key.public_key(), renewal_time - timedelta(days=91))
+        expired_headers = {**mobile_headers, 'X-Incremind-Client-Cert': quote(expired['certificate'])}
+        assert datetime.fromisoformat(expired['expires_at']) < datetime.now(timezone.utc)
+        assert client.get(devices, headers=expired_headers).status_code == 401
+        assert client.get(devices, headers=new_headers).status_code == 200
         stored = registry.records.read(CERTS, session['device_id'])
         revocations.write_text(json.dumps({'entries': {
             stored.payload['attestation_serials'][0]: {'status': 'REVOKED'}}}), encoding='ascii')

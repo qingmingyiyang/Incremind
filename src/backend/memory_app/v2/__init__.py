@@ -1,8 +1,66 @@
 """Install the new product routes using the application's existing domains."""
 import logging
+from dataclasses import dataclass
+from uuid import uuid4
 
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _WorkbenchExperiments:
+    shared_remember: object
+    external_research: object
+    receipt_delivery: object
+    install_outcomes: object
+    publication_scope: object
+    continuation_candidates: object
+    validate_public_task: object
+    record_shared_answer_usage: object
+    shared_routes: object
+    install_commands: object
+    request_memory_identity: object
+    require_redo_query: object
+    reminder_view: object
+
+
+def install_workbench_routes(application, *, records, models, documents, service, workspace,
+        organization=None, research_reader=None, topology_reader=None, usage_reader=None, reminders=None):
+    from .workbench import install_workbench_routes as install
+    from .shared_workbench_remember import SharedWorkbenchRemember
+    from .external_task_do import ExternalTaskDo
+    from .task_drafts import TaskDrafts
+    from .shared_task_receipt_access import SharedReceiptDelivery
+    from .shared_task_outcome_read import install_shared_task_outcome_route
+    from .shared_task_workbench import (publication_scope, continuation_candidates,
+        validate_public_task, require_redo_query)
+    from .shared_usage import record_shared_answer_usage
+    from .shared_route import shared_routes
+    from .shared_task_command_read import install_shared_task_command_route
+    from .external_server_identity import request_memory_identity
+    from .reminders import _view as reminder_view
+    instance = 'workbench-instance-' + uuid4().hex
+    experimental = _WorkbenchExperiments(
+        shared_remember=SharedWorkbenchRemember(application, records, documents, instance),
+        external_research=ExternalTaskDo(application, records, models, TaskDrafts(records, documents), workspace.query),
+        receipt_delivery=lambda project: SharedReceiptDelivery(application, project),
+        install_outcomes=install_shared_task_outcome_route, publication_scope=publication_scope,
+        continuation_candidates=continuation_candidates, validate_public_task=validate_public_task,
+        record_shared_answer_usage=record_shared_answer_usage, shared_routes=shared_routes,
+        install_commands=install_shared_task_command_route, request_memory_identity=request_memory_identity,
+        require_redo_query=require_redo_query, reminder_view=reminder_view)
+    return install(application, records=records, models=models, documents=documents, service=service,
+        workspace=workspace, organization=organization, research_reader=research_reader,
+        topology_reader=topology_reader, usage_reader=usage_reader, reminders=reminders,
+        experimental=experimental, instance=instance)
+
+
+def install_settings_routes(application, *, runtime_root, records, models, documents=None, workspace=None, mutation_lock=None):
+    from .settings import install_settings_routes as install
+    from .mcp_connection import ExternalSettingsRoutes
+    return install(application, runtime_root=runtime_root, records=records, models=models,
+        documents=documents, workspace=workspace, mutation_lock=mutation_lock,
+        external=ExternalSettingsRoutes(application, records, workspace))
 
 
 def install_v2_routes(application, *, runtime_root, records, models, documents, service, workspace):
@@ -14,11 +72,9 @@ def install_v2_routes(application, *, runtime_root, records, models, documents, 
     # Keep importing the package safe for SourceEgress's privacy dependency.
     from .projects import install_project_routes
     from .jobs import install_job_routes
-    from .workbench import install_workbench_routes
     from .library import LibraryRead, install_library_routes
     from .library_merge import install_library_merge_routes
     from .subscriptions import install_subscription_routes
-    from .settings import install_settings_routes
     from .usage import install_usage_routes
     from .stats import install_stats_routes
     from .todos import install_todo_routes
@@ -140,6 +196,8 @@ def install_v2_routes(application, *, runtime_root, records, models, documents, 
     install_reminder_routes(application, service=reminders)
     from .skill_export_routes import install_skill_export_routes
     install_skill_export_routes(application, records=records, service=service, models=models)
+    from .weekly.summary import install_weekly_routes
+    install_weekly_routes(application, library=LibraryRead(records, service, documents, workspace), models=models)
     from .context_feedback import install_context_feedback_routes
     install_context_feedback_routes(application, records=records)
     install_subscription_routes(application, models=models)

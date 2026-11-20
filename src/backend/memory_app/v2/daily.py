@@ -109,9 +109,10 @@ class DailyJobs:
             try:
                 result = await self.server_jobs.submit(self.user_id, 'daily', current)
             except QuotaError as error:
-                if callback_started or str(error) != 'runtime_restore_in_progress':
+                if callback_started or str(error) not in {
+                        'runtime_restore_in_progress', 'user_disabled', 'user_deletion_in_progress'}:
                     raise
-                # 恢复采用期间后台任务尚未入队。等待原检查间隔，再经过正常准入。
+                # 维护尚未准入时等待恢复或账号状态变化，关闭应用可取消这次等待。
                 await asyncio.sleep(self.check_interval)
                 continue
             if result is not paused:
@@ -325,8 +326,8 @@ class DailyBackup:
             return {'status': 'running'}
 
     def _run_locked(self, *, identity=None, automatic=True, retry=False, expected_snapshot_id=None):
-        from backend.memory_app.backup import (backup_runtime, runtime_backup_roots, write_backup_catalog,
-            prune_automatic_backups, verification_metadata)
+        from backend.memory_app.backup import backup_runtime, runtime_backup_roots, write_backup_catalog, verification_metadata
+        from backend.memory_app.runtime_recovery import prune_runtime_automatic_backups
         now = self.now()
         scheduled = identity is None and automatic
         identity = identity or now.date().isoformat()
@@ -379,7 +380,7 @@ class DailyBackup:
             payload = {'status': 'failed', 'automatic': automatic, 'updated_at': now.isoformat(),
                 'snapshot_id': snapshot_id, 'reason_code': getattr(error, 'reason_code', 'backup_failed')}
         try:
-            prune_automatic_backups(backups)
+            prune_runtime_automatic_backups(self.runtime_root)
         except OSError:
             payload = {'status': 'failed', 'automatic': automatic, 'updated_at': now.isoformat(),
                 'snapshot_id': snapshot_id, 'reason_code': 'backup_prune_failed'}
@@ -390,10 +391,12 @@ class DailyBackup:
 
 
 def install_daily_jobs(application, *, records=None, runtime_root=None):
+    from ..runtime_restore_preview import RuntimeRestorePreviews
     jobs = DailyJobs(records=records, server_jobs=getattr(application.state, 'server_jobs', None),
         user_id=getattr(application.state, 'server_user_id', None),
         steer_learning=getattr(application.state, 'product_steer_learning', None))
     application.state.memory_daily_jobs = jobs
+    application.state.runtime_restore_preview_factory = RuntimeRestorePreviews
     if records is not None:
         from .signals import SignalService
         signals = getattr(application.state, 'memory_signals', None) or SignalService(records)

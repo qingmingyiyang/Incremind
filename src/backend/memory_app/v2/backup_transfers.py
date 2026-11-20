@@ -20,7 +20,7 @@ from core.storage_provider.vault_backup_restore import (
     read_backup_catalog, verification_metadata, verify_vault_backup, write_backup_catalog,
 )
 from core.storage_provider.connection_scope import with_connection_scope
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 COMMANDS = 'v2_backup_import_commands'
@@ -46,7 +46,7 @@ class BackupTransfers:
 
     @property
     def limits(self):
-        return get('backup_archive', version='@1')({'operation': 'limits'})
+        return get('backup_archive', version=PINNED_VERSIONS['backup_archive']['version'])({'operation': 'limits'})
 
     def body_limit(self, request):
         return self.limits['archive_bytes'] if request.method == 'PUT' and _UPLOAD.fullmatch(request.url.path) else None

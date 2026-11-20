@@ -8,6 +8,8 @@
 .settings-page .settings-support-button.is-danger{color:var(--on-red);background:var(--red);border-color:var(--red)}
 .settings-page .settings-time-pill{height:30px;padding:0 12px;border:1px solid var(--line2);border-radius:999px;background:var(--panel);color:var(--ink2);font:13px var(--mono);white-space:nowrap}
 .settings-data-layout,.settings-devices-layout{min-width:0}
+.settings-weekly-title{display:flex;align-items:center;gap:12px;min-width:0;width:100%}
+.settings-weekly-title>svg{flex:none}
 @media(min-width:760px){
   .app-router-page[data-page-view=settings]:has(.settings-data-layout){padding-bottom:calc(var(--cr-space-8) + var(--cr-space-7) + env(safe-area-inset-bottom,0px));scroll-padding-bottom:calc(var(--cr-space-8) + var(--cr-space-7) + env(safe-area-inset-bottom,0px))}
   .settings-data-layout :is(button,input,select,textarea){scroll-margin-bottom:calc(var(--cr-space-8) + var(--cr-space-7) + env(safe-area-inset-bottom,0px))}
@@ -49,7 +51,7 @@
 .settings-support-tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border:1px solid var(--line2);border-radius:var(--r-control);color:var(--muted);font:11px var(--sans)}
 .settings-page .settings-devices-layout .settings-current-devices h2{display:flex;align-items:center;gap:8px;margin-top:0}
 .settings-page .settings-devices-layout .settings-device-row{min-height:68px}
-.settings-page .settings-devices-layout .settings-device-row .ui-row-sub{font:12px var(--mono);color:var(--muted)}
+.settings-page .settings-devices-layout .settings-device-row .ui-row-sub{font-size:14px;font-family:var(--mono);color:var(--ink2)}
 .settings-page .settings-pairing-layout{gap:24px;padding:8px 0;margin-top:16px}
 .settings-page .settings-pairing-layout img{width:132px;height:132px;border:1px solid var(--line2);border-radius:var(--r-control);background:var(--panel)}
 .settings-pairing-info{display:flex;flex-direction:column;gap:12px;min-width:0}

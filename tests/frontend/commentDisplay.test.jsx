@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EditorView } from '@src/../node_modules/prosemirror-view/dist/index.js';
 import { MarkdownBody } from '@src/shared/ui/MarkdownBody';
 import { RichMarkdownEditor } from '@src/shared/ui/RichMarkdownEditor';
@@ -10,7 +10,9 @@ import { DocumentMarkdownEditor } from '@src/shared/ui/DocumentMarkdownEditor';
 import { WorkbenchDraftPanel } from '@src/features/workbench/WorkbenchDraftPanel';
 import { WorkbenchOutcomePanel } from '@src/features/workbench/WorkbenchOutcomePanel';
 import { Library } from '@src/features/library/Library';
+import { countRestBudget } from '@src/shared/lib/restBudget';
 
+beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 // Independent synthetic projection with the exact capture/confirm DTO contract.
 // The first title and marker are ordinary body text, never display authority.
@@ -41,6 +43,8 @@ function setup({ readonly = false, conflict = false } = {}) {
   let current = structuredClone(note);
   vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
     const path = new URL(String(url), 'http://localhost').pathname;
+    if (path.endsWith('/drill') && new URL(String(url), 'http://localhost').searchParams.get('from') === 'insight')
+      return response({ insight: pending, readonly, sources: [], documents: [], grown: [] });
     if (path.endsWith('/drill')) return response({ note: current, readonly, sources: [] });
     if (path.endsWith('/documents/synthetic-note') && options.method === 'PATCH') {
       if (conflict) {
@@ -193,10 +197,16 @@ it.each(['remember', 'outcome', 'library', 'readonly'])('connects the real %s en
   expect(JSON.parse(saves[0][1].body)).toEqual({ project_id: 'alpha', expected_revision: 4, markdown });
 });
 
-it('projects comment evidence onto the real library pending row', async () => {
-  setup(); const view = render(<Library projectId="alpha"/>); await act(async () => {});
-  expect(view.container.querySelector('.library-rows .ui-comment-origin')).toHaveTextContent('评');
-  expect(view.container.querySelector('.library-rows [data-icon="differs"]')).not.toBeNull();
+it('projects comment evidence onto the real pending insight detail', async () => {
+  setup(); const view = render(<Library projectId="alpha" initialFilter="pending"/>); await act(async () => {});
+  const budget = countRestBudget(view.container.querySelector('.library-main'));
+  expect(budget.actionable).toBeLessThanOrEqual(22);
+  expect(budget.chars).toBeLessThanOrEqual(70);
+  expect(view.container.querySelector('.library-rows .ui-comment-origin')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: pending.text })); await act(async () => {});
+  const detail = screen.getByRole('dialog', { name: '认识' });
+  expect(detail.querySelector('.ui-comment-origin')).toHaveTextContent('评');
+  expect(detail.querySelector('[data-icon="differs"]')).not.toBeNull();
 });
 
 it('reloads count through the real 409 read model and retains all snapshots and server CAS', async () => {
@@ -279,7 +289,7 @@ it('retains the original conflict read when optional comment projection is unava
   const alert = screen.getByRole('alert', { name: '草稿版本冲突' });
   expect(alert.textContent).toContain(markdown); expect(alert).toHaveTextContent('服务器正文'); expect(alert).toHaveTextContent('本地正文');
   const read = fetch.mock.calls.find(([, options]) => options.method !== 'PATCH');
-  expect(read[0]).toBe('/api/recognition/documents/synthetic-note?project_id=alpha');
+  expect(read[0]).toBe('/api/v2/library/documents/synthetic-note?project_id=alpha');
   expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
 });
 

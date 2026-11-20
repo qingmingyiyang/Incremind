@@ -7,7 +7,7 @@ from core.storage_provider import SQLiteUnitOfWorkConflict
 from ..workspace_contracts import _json, _project
 from ..kernel.receipt_projection import kernel_call_groups
 from .intent import parse_scope_tag
-from .policies import get, version
+from .policies import PINNED_VERSIONS, get, version
 from .policies.compose import evidence_contract_version
 from .signals import SignalService, _fact_time
 
@@ -112,7 +112,7 @@ def _frozen_coverage(group, answer, question, project, policy, *, frozen_plan=No
                         or payload['first_fact_positions'] != list(range(1, len(locations) + 1))):
                     return None
                 first_locations = {'facts': [{key: value for key, value in row.items() if key != 'fact_index'} for row in locations]}
-                if payload['review_queue'] != get('compose', version='@32')(None, operation='review_queue',
+                if payload['review_queue'] != get('compose', version=PINNED_VERSIONS['compose_review']['version'])(None, operation='review_queue',
                         catalog=catalog, first_output=first_locations, diagnostics=payload['first_fact_diagnostics'],
                         date_refs=payload['date_provenance']):
                     return None

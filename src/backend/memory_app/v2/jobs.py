@@ -15,6 +15,7 @@ from .external_watch import idle_minutes
 
 _INTAKE_ERRORS = frozenset({
     "processing_failed", "source_text_empty", "source_text_too_large", "asr_unavailable",
+    "media_asr_credentials_rejected", "media_asr_access_denied",
     "audio_transcription_failed", "remote_processing_target_changed", "audio_transcription_evidence_invalid",
     "model_output_incomplete", "model_output_missing_content", "model_response_invalid",
     "model_not_configured", "model_request_failed", "unsupported_media_url", "invalid_source",
@@ -240,6 +241,7 @@ def install_job_routes(application, *, records, service, document_namespace="rec
                     view.update(state=state["state"], error=None if state["state"] == "processing" else code if code in {
                         "processing_failed", "insight_generation_failed", "insight_invalid_output", "insight_private_project",
                         "confirmation_failed", "related_retrieval_failed", "interrupted", "remote_disabled",
+                        "media_asr_credentials_rejected", "media_asr_access_denied",
                         "private_project_remote_blocked", "scene_assignment_failed"} else "processing_failed",
                         target=_turn_target(records, project_id, turn))
             if view is not None:

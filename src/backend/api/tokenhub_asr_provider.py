@@ -31,6 +31,7 @@ from core.product_core.cloud_asr_chunking import (
     plan_cloud_asr_chunks,
 )
 from core.product_core.cloud_asr_provider_settings import (
+    DEEPSEEK_ASR_PROVIDER_ID,
     TOKENHUB_ASR_ENDPOINT,
     TOKENHUB_ASR_MAX_REQUEST_BYTES,
     TOKENHUB_ASR_MODEL,
@@ -73,6 +74,16 @@ def shared_cloud_asr_status(runtime_root):
         'credential_generation': selection['server_model_binding']['credential_generation']}
 
 
+def _server_asr_shared(runtime_root):
+    access = server_asr_access(runtime_root)
+    return access is not None and access.public_selection('asr')['mode'] == 'shared'
+
+
+def effective_cloud_asr_settings(runtime_root, object_store):
+    provider_override = TOKENHUB_ASR_PROVIDER_ID if _server_asr_shared(runtime_root) else None
+    return GetCloudAsrProviderSettings(object_store).execute(provider_override=provider_override)
+
+
 def _check_server_asr(access):
     if access is not None and access.public_selection('asr')['mode'] == 'shared':
         status = shared_cloud_asr_status(access.user_root)
@@ -101,6 +112,7 @@ def freeze_workbench_asr_binding(
     project_id: str,
     secret_store: SecretStore | None = None,
     registered_sample=None,
+    models: object | None = None,
 ) -> str:
     if registered_sample is not None:
         from backend.memory_app.v2.purpose_samples import RegisteredPurposeSample
@@ -110,7 +122,7 @@ def freeze_workbench_asr_binding(
                 or job_id != 'model-check-' + registered_sample.command_id):
             raise TokenHubAsrError('purpose_test_sample_invalid')
         registered_sample.validate()
-    settings = GetCloudAsrProviderSettings(object_store).execute()
+    settings = effective_cloud_asr_settings(runtime_root, object_store)
     binding_id = f"workbench-asr-{job_id}-{source_id}"
     if len(binding_id) > 128:
         binding_id = f"workbench-asr-{uuid5(NAMESPACE_URL, f'{job_id}:{source_id}').hex}"
@@ -139,6 +151,13 @@ def freeze_workbench_asr_binding(
                 "timeout_seconds": local_settings.timeout_seconds,
             },
         }
+    elif settings.provider_id == DEEPSEEK_ASR_PROVIDER_ID:
+        # 复用生成连接的密钥需要调用方交来模型配置；用途测试和旧工作台没有这个入口，按不可用处理。
+        if registered_sample is not None:
+            raise TokenHubAsrError('purpose_test_asr_provider_unsupported')
+        from backend.api.deepseek_asr_provider import deepseek_asr_binding
+        record = deepseek_asr_binding(runtime_root, models=models, binding_id=binding_id,
+            project_id=project_id, source_id=source_id, settings_revision=settings.settings_revision)
     else:
         existing = object_store.read('workbench_asr_bindings', binding_id)
         if existing is not None and server_asr_access(runtime_root) is not None:
@@ -185,7 +204,8 @@ def freeze_workbench_asr_binding(
         # 空词表不改变旧任务的冻结事实；已有词表时必须使用新的 run。
         record.pop("asr_lexicon")
     if existing is None:
-        object_store.write("workbench_asr_bindings", binding_id, record, expected_revision=None)
+        object_store.write("workbench_asr_bindings", binding_id, record,
+                           expected_revision=0 if settings.provider_id == DEEPSEEK_ASR_PROVIDER_ID else None)
     elif existing != record:
         raise TokenHubAsrError("workbench ASR binding drifted")
     return binding_id
@@ -321,7 +341,7 @@ class TokenHubAudioAssetTranscriber:
         binding = self._object_store.read("workbench_asr_bindings", binding_id)
         if not isinstance(binding, Mapping) or binding.get("provider") != TOKENHUB_ASR_PROVIDER_ID:
             raise TokenHubAsrError("Hy-ASR binding is unavailable")
-        settings = GetCloudAsrProviderSettings(self._object_store).execute()
+        settings = effective_cloud_asr_settings(self._runtime_root, self._object_store)
         shared = _check_server_asr(server_asr_access(self._runtime_root))
         generation = shared['credential_generation'] if shared is not None else self._secrets.get_generation(TOKENHUB_ASR_SECRET_REF)
         if (
@@ -719,6 +739,7 @@ class TokenHubChunkedAudioAssetTranscriber:
         validate_wire: Callable[[], None] | None = None,
         now: str = "2026-09-05T00:00:00Z",
     ) -> None:
+        self._runtime_root = runtime_root
         self._object_store = object_store
         self._namespace_id = namespace_id
         self._split = chunk_splitter or split_local_audio_chunk
@@ -749,7 +770,7 @@ class TokenHubChunkedAudioAssetTranscriber:
         audio_path = Path(_required(asset, "path")).resolve(strict=False)
         if not audio_path.is_file():
             raise TokenHubAsrError("audio asset file is unavailable")
-        settings = GetCloudAsrProviderSettings(self._object_store).execute()
+        settings = effective_cloud_asr_settings(self._runtime_root, self._object_store)
         if 0 < audio_path.stat().st_size <= settings.max_audio_bytes:
             return self._single.execute(
                 audio_asset_id=audio_asset_id,

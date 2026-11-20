@@ -10,7 +10,7 @@ const candidate = relation => ({ id: relation, text: `新认识 ${relation}`, ki
     scope_hint: relation === 'new' ? 'me' : 'beta' } });
 let rows, readonly, published, pendingRelation;
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-const mount = () => render(<Library projectId="alpha" projects={[
+const mount = () => render(<Library projectId="alpha" initialFilter="pending" projects={[
   { id: 'alpha', name: '阅读', scenes: [] }, { id: 'beta', name: '礼物', scenes: [] },
   { id: 'me', name: '我', scenes: [] }]} />);
 beforeEach(() => {
@@ -48,15 +48,17 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it('renders the five relation icons and the readonly old comparison', async () => {
+it('puts candidate relation icons in the readonly comparison panel', async () => {
   const { container } = mount(); await settle();
-  for (const relation of rows.map(row => row.hint.relation)) {
-    expect(container.querySelector(`[data-icon="${relation}"]`)).not.toBeNull();
+  for (const name of ['duplicate_of', 'may_supersede', 'supplement', 'differs']) {
+    expect(container.querySelector(`.library-rows [data-icon="${name}"]`)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: `新认识 ${name}` })); await settle();
+    const relation = screen.getByRole('region', { name: '相对已有认识' });
+    expect(relation.querySelector(`[data-icon="${name}"]`)).not.toBeNull();
+    expect(within(relation).getByText('旧认识正文')).toBeVisible();
+    expect(within(relation).queryByRole('button', { name: '编辑' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
   }
-  fireEvent.click(screen.getByRole('button', { name: '新认识 may_supersede' })); await settle();
-  const comparison = within(screen.getByRole('region', { name: '旧认识' }));
-  expect(comparison.getByText('旧认识正文')).toBeVisible();
-  expect(comparison.queryByRole('button', { name: '编辑' })).toBeNull();
 });
 
 it.each([['new', '确认到我', 'me'], ['supplement', '确认到 #礼物', 'beta']])(
@@ -89,7 +91,7 @@ it('reads the original owner and hides original write controls for a copied insi
 it('keeps evidence suggestions readable but removes their write actions in the old readonly view', async () => {
   mount(); await settle();
   fireEvent.click(screen.getByRole('button', { name: '新认识 may_supersede' })); await settle();
-  fireEvent.click(screen.getByRole('button', { name: '打开旧认识' })); await settle();
+  fireEvent.click(within(screen.getByRole('region', { name: '相对已有认识' })).getByRole('button', { name: '旧认识正文' })); await settle();
   fireEvent.click(screen.getByRole('button', { name: '支持 1' })); await settle();
   expect(screen.getByText('新证据')).toBeVisible();
   expect(screen.queryByRole('button', { name: '确认支持' })).toBeNull();

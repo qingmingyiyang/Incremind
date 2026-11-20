@@ -14,7 +14,7 @@ from core.storage_provider.persistence_budget import persistence_budget
 from core.storage_provider.vault_backup_restore import verify_runtime_backup, verify_vault_backup, verification_metadata, _write_verification
 from .backup_transfers import command_id
 from .material_origins import SharedProjectLease
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .shared_extraction import PersonalDestination
 from .shared_projects import PROJECTS, SharedProjectError
 from .shared_backup_qualification import FIELD, capture_sources
@@ -29,7 +29,7 @@ class SharedBackups:
 
     @property
     def limits(self):
-        return get('backup_archive', version='@1')({'operation': 'limits'})
+        return get('backup_archive', version=PINNED_VERSIONS['backup_archive']['version'])({'operation': 'limits'})
 
     def _current(self, actor, destination):
         context = self.context

@@ -1,15 +1,32 @@
 import json
+from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from tests.memory_app.v2.test_insight_generation import env, response_for
 from backend.memory_app.model_config import ModelConfiguration
 from backend.memory_app.v2.insight_generation import generate_insights
-from backend.memory_app.v2.settings import install_settings_routes
+from backend.memory_app.v2 import install_settings_routes
 from backend.security.secrets import InMemorySecretStore
+from core.storage_provider import SQLiteStructuredRecordStore
 
 
 KEY = 'sk-test-DO-NOT-LEAK'
+
+
+@pytest.fixture
+def receipt_store(tmp_path):
+    return tmp_path, SQLiteStructuredRecordStore(tmp_path / '.rebuild-data/structured-records.sqlite3')
+
+
+@pytest.fixture
+def receipt_env(receipt_store):
+    root, records = receipt_store
+    models = ModelConfiguration(records, root, InMemorySecretStore())
+    try:
+        yield SimpleNamespace(records=records, model=models)
+    finally:
+        models.close()
 
 
 def configured(env, *, local=False, failure=False, before=None):
@@ -102,15 +119,22 @@ def wire_receipt(turn, request, location='remote'):
         'output_stored': False, 'error_code': None, 'execution_location': location}
 
 
-def test_task_and_research_calls_merge_once_and_unknown_usage_stays_unknown(env):
+def test_task_and_research_calls_merge_once_and_unknown_usage_stays_unknown(receipt_env):
     from core.ai_kernel import SQLiteAITurnStore
+    from core.ai_kernel.turn_kinds import freeze_turn_request
     from backend.memory_app.v2.settings import _receipts
-    root = env.records.database_path.parent
+    env = receipt_env
+    root = env.model.root
     kernel = SQLiteAITurnStore(root / '.rebuild-data' / 'ai-turns.sqlite3')
     for turn, amount in [('task-turn', 10), ('research-turn', 20), ('child-turn', 5)]:
-        kernel.claim_turn({'turn_id': turn, 'session_id': 'session-' + turn,
-            'operation_id': 'operation-' + turn, 'idempotency_key': turn,
-            'scope': {'kind': 'project', 'project_id': 'alpha'}})
+        request = freeze_turn_request('project.task', turn_id=turn, session_id='session-' + turn,
+            operation_id='operation-' + turn, idempotency_key=turn, project_id='alpha',
+            created_at='2026-10-01T00:00:00Z', text='合成回执检查', capabilities=[],
+            privacy={'mode': 'remote_allowed', 'allow_remote': True, 'pii': 'possible',
+                'consent_refs': ['crp://default/model-settings/generation'], 'retention': 'session'})
+        # 历史任务缺少统一用途字段，兼容读模型继续按原任务根合并。
+        del request['desired_outcome']
+        kernel.claim_turn(request)
         kernel.put(turn, 'model-call-receipt', {'schema_version': '1.0.0', 'receipt_id': 'model-receipt-' + turn,
             'turn_id': turn, 'model_request_id': 'request-' + turn, 'status': 'completed',
             'requested_at': '2026-10-01T00:00:00Z', 'completed_at': '2026-10-01T00:00:01Z',
@@ -190,13 +214,18 @@ def test_task_and_research_calls_merge_once_and_unknown_usage_stays_unknown(env)
 
 
 @pytest.mark.parametrize('damage', ['local', 'foreign', 'malformed', 'unknown-location'])
-def test_task_requires_valid_remote_wire_evidence(env, damage):
+def test_task_requires_valid_remote_wire_evidence(receipt_store, damage):
     from core.ai_kernel import SQLiteAITurnStore
+    from core.ai_kernel.turn_kinds import freeze_turn_request
     from backend.memory_app.v2.settings import _receipts
-    root = env.records.database_path.parent
+    root, records = receipt_store
     kernel = SQLiteAITurnStore(root / '.rebuild-data' / 'ai-turns.sqlite3')
-    kernel.claim_turn({'turn_id': 'task-turn', 'session_id': 's', 'operation_id': 'o',
-        'idempotency_key': 'k', 'scope': {'kind': 'project', 'project_id': 'alpha'}})
+    request = freeze_turn_request('project.task', turn_id='task-turn', session_id='s',
+        operation_id='o', idempotency_key='k', project_id='alpha', created_at='2026-10-01T00:00:00Z',
+        text='合成回执检查', capabilities=[], privacy={'mode': 'remote_allowed', 'allow_remote': True,
+            'pii': 'possible', 'consent_refs': ['crp://default/model-settings/generation'], 'retention': 'session'})
+    del request['desired_outcome']
+    kernel.claim_turn(request)
     kernel.put('task-turn', 'model-call-receipt', {'schema_version': '1.0.0', 'receipt_id': 'model-receipt-one',
         'turn_id': 'task-turn', 'model_request_id': 'request-one', 'status': 'completed',
         'requested_at': '2026-10-01T00:00:00Z', 'completed_at': '2026-10-01T00:00:01Z',
@@ -208,14 +237,15 @@ def test_task_requires_valid_remote_wire_evidence(env, damage):
     if damage == 'malformed': wire['model_request_id'] = ['invalid']
     if damage == 'unknown-location': wire.pop('execution_location')
     kernel.put('task-turn', 'model-wire-attempt-receipt', wire)
-    with env.records.begin() as tx:
+    with records.begin() as tx:
         tx.put('recognition_tasks', 'task-one', {'project_id': 'alpha', 'turn_id': 'task-turn'}, expected_revision=0)
         tx.commit()
-    assert [row for row in _receipts(env.records, 50, runtime_root=root) if row['purpose'] == '干活'] == []
+    assert [row for row in _receipts(records, 50, runtime_root=root) if row['purpose'] == '干活'] == []
 
 
-def test_reading_absent_task_history_never_creates_database(env):
+def test_reading_absent_task_history_never_creates_database(receipt_store):
     from backend.memory_app.v2.task_egress import task_call_groups
-    root = env.records.database_path.parent / 'empty-runtime'
-    assert task_call_groups(env.records, root) == []
+    root, records = receipt_store
+    root = root / 'empty-runtime'
+    assert task_call_groups(records, root) == []
     assert not root.exists()

@@ -98,7 +98,8 @@ def test_changed_lexicon_expires_intact_checkpoint_but_never_accepts_damaged_evi
     from backend.shared.asr_lexicon import user_asr_lexicon
     from core.product_core.audio_asset_transcriber import lexicon_input_identity
     from core.storage_provider import JsonObjectStore
-    original = tmp_path / "original.wav"
+    (tmp_path / "workspace").mkdir()
+    original = tmp_path / "workspace" / "item-a.wav"
     original.write_bytes(b"original")
     item = {"id": "item-a", "project_id": "inbox", "original_path": str(original), "source_text": "旧转写"}
     frozen = {"revision": 0, "terms": []}

@@ -13,7 +13,7 @@ let wire;
 beforeEach(() => {
   forgetDeviceCredential();
   saveDeviceCredential({ key: 'u'.repeat(43), device: { device_id: 'device-admin', user_id: 'local-user' } });
-  wire = vi.fn().mockImplementation(async url => response(String(url).endsWith('/audit') ? { items: [] }
+  wire = vi.fn().mockImplementation(async url => response(String(url).endsWith('/audit') ? { entries: [] }
     : { caller: admin, target: admin, items: [other] }));
   vi.stubGlobal('fetch', wire);
 });
@@ -21,7 +21,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); forget
 
 it('shows an admin user row and selects another space without replacing the device identity', async () => {
   render(<SettingsUsers projectId="default"/>);
-  await screen.findByText('乙');
+  await screen.findByRole('button', { name: '乙', exact: true });
   fireEvent.click(screen.getByRole('button', { name: '乙' }));
   fireEvent.click(screen.getByRole('button', { name: '进入乙的空间' }));
   expect(readUserSpace().user_id).toBe('user-b');
@@ -30,10 +30,10 @@ it('shows an admin user row and selects another space without replacing the devi
 it('sends quota and disabled changes with the displayed user revision', async () => {
   wire.mockImplementation(async (url, options) => {
     if (options?.method === 'PATCH') return response({ ...other, revision: 3, disabled_at: 'now' });
-    return response(String(url).endsWith('/audit') ? { items: [] } : { caller: admin, target: admin, items: [other] });
+    return response(String(url).endsWith('/audit') ? { entries: [] } : { caller: admin, target: admin, items: [other] });
   });
   render(<SettingsUsers projectId="default"/>);
-  await screen.findByText('乙');
+  await screen.findByRole('button', { name: '乙', exact: true });
   fireEvent.click(screen.getByRole('button', { name: '乙' }));
   fireEvent.click(screen.getByRole('switch', { name: '停用乙' }));
   await waitFor(() => expect(wire.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(true));
@@ -43,8 +43,8 @@ it('sends quota and disabled changes with the displayed user revision', async ()
 });
 
 it('ordinary users see their administrator access audit without management actions', async () => {
-  wire.mockImplementation(async url => response(String(url).endsWith('/audit') ? { items: [{ audit_id: 'audit-1',
-    phase: 'intent', at: '2026-10-05T00:00:00Z', method: 'POST', path: '/api/v2/workbench/files' }] }
+  wire.mockImplementation(async url => response(String(url).endsWith('/audit') ? { entries: [{ audit_id: 'audit-1',
+    phase: 'intent', at: '2026-10-05T00:00:00Z', method: 'POST', path: '/api/v2/workbench/files', outcomes: [] }] }
     : { caller: { ...other, role: 'user' }, target: other, items: [] }));
   render(<SettingsUsers projectId="default"/>);
   await screen.findByRole('button', { name: '访问记录' });
@@ -54,11 +54,11 @@ it('ordinary users see their administrator access audit without management actio
 });
 
 it('embeds users only in the server device settings group', async () => {
-  wire.mockImplementation(async url => response(String(url).endsWith('/audit') ? { items: [] }
+  wire.mockImplementation(async url => response(String(url).endsWith('/audit') ? { entries: [] }
     : String(url).endsWith('/devices') ? { mode: 'server', device_id: 'device-admin', items: [] }
       : { caller: admin, target: admin, items: [other] }));
   render(<SettingsDevices projectId="default"/>);
-  await screen.findByText('乙');
+  await screen.findByRole('button', { name: '乙', exact: true });
   expect(screen.getByRole('button', { name: '新建用户' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '添加设备' })).toBeEnabled();
 });

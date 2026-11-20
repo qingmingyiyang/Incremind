@@ -132,7 +132,7 @@ def frozen_proof(material):
     question = 'What did Maya paint?'
     request = {'turn_id': 'marked-turn', 'session_id': 'marked-session', 'idempotency_key': 'marked-key',
         'operation_id': 'answer-marked-turn', 'desired_outcome': 'project.answer',
-        'scope': {'project_id': 'alpha'}, 'input': {'text': question},
+        'scope': {'project_id': 'alpha'}, 'input': {'text': question, 'refs': []},
         'policy_versions': {'compose': '@37', 'retrieve': '@9'}}
     plan = {'project_id': 'alpha', 'scope': WorkScope('local-user', 'alpha'), 'question': question,
         'policy_versions': request['policy_versions'], 'chosen': chosen, 'history': '', 'profile': {},

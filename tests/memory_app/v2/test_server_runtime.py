@@ -33,6 +33,7 @@ def test_user_children_are_lazy_once_and_idle_thirty_minutes_unloads_with_lifecy
         pool = UserApplicationPool(users, factory=factory, clock=lambda: now[0])
         assert pool.loaded_user_ids == () and created == []
         async with pool.lease(a['user_id']) as first:
+            assert first.state.server_user_id == a['user_id']
             async with pool.lease(a['user_id']) as same:
                 assert same is first
             now[0] = 2000

@@ -1,6 +1,6 @@
 import { productFetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 
 const identity = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/.test(value);
 const automaticIds = value => Array.isArray(value) && value.every(item => typeof item === 'string' && /^M[1-9][0-9]*$/.test(item))

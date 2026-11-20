@@ -14,7 +14,7 @@ const callStates = { completed: '完成', succeeded: '完成', failed: '失败',
   failed_validation: '核对失败', failed_provider: '调用失败', failed_protocol: '响应未完成', cancelled: '已取消', consumer_cancelled: '已取消', timed_out: '超时', partial: '部分完成' };
 const recordStates = { delivered: '已登记交付', recorded: '调用已登记', historical: '历史记录 · 发送状态未记录',
   consented: '已授权 · 发送状态未记录', started: '已受理 · 结果未记录', completed: '领域记录完成', failed: '领域记录失败', cancelled: '已取消' };
-function receiptTime(value, timezone) {
+export function receiptTime(value, timezone) {
   const at = new Date(value);
   return value && Number.isFinite(at.getTime()) ? new Intl.DateTimeFormat('zh-CN', {
     timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -63,7 +63,7 @@ export function ReceiptScopeNote({ summary }) {
   </p>;
 }
 
-function ReceiptDetail({ value, timezone }) {
+export function ReceiptDetail({ value, timezone }) {
   const count = value.materials === null ? '未记录' : `${value.materials.length} 项`;
   return <div className="settings-expand">
     <Row readOnly title="回执编号" meta={value.id}/>

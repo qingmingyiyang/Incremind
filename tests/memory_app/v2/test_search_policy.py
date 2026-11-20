@@ -89,8 +89,9 @@ def test_search_prompt_is_query_only_and_uses_the_original_redaction_contract():
 
 def test_search_registration_keeps_every_active_value_and_supports_explicit_selection():
     before = dict(ACTIVE)
-    assert ACTIVE['search'] == '@1' and ACTIVE['rank'] == '@2'
-    assert get('search') is get('search', version='@1')
+    assert ACTIVE['search'] == '@2' and ACTIVE['rank'] == '@4'
+    assert get('search') is get('search', version='@2')
     with override(search='@1'):
         assert get('search') is get('search', version='@1')
     assert ACTIVE == before
+    assert get('search') is get('search', version='@2')

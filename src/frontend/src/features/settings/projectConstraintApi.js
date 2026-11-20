@@ -1,6 +1,6 @@
 import { productFetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 
 export async function previewConstraintActivation({ projectId, activation, signal }) {
   if (typeof projectId !== 'string' || !projectId) throw new Error('constraint_project_unavailable');

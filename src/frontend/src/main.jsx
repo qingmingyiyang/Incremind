@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import { WebEntry } from "./WebEntry";
 import "./styles.css";
 import "katex/dist/katex.min.css";
-import { bootstrapThemeAndPerformance } from "./features/rebuild/themeBootstrap";
+import { bootstrapThemeAndPerformance } from "./features/settings/themeBootstrap";
 import { syncCaptureOwner } from './features/capture/captureQueue';
 import { isAndroidWorkbench } from './shared/api/deviceTransport';
 

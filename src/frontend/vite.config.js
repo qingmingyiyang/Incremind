@@ -23,6 +23,20 @@ export default defineConfig({
       "react-dom": path.resolve(__dirname, "node_modules/react-dom"),
     },
   },
+  optimizeDeps: {
+    // 主应用只扫描自己的入口，MCP 应用的虚拟主题模块由独立配置提供。
+    entries: [
+      "index.html", "src/main.jsx",
+      "src/features/workbench/Workbench.jsx", "src/features/library/Library.jsx",
+      "src/features/settings/SettingsPage.jsx", "src/features/companion/CompanionPage.jsx",
+    ],
+    include: [
+      "react/jsx-runtime", "react/jsx-dev-runtime",
+      "prosemirror-model", "prosemirror-markdown", "prosemirror-tables",
+      "prosemirror-state", "prosemirror-view", "prosemirror-commands",
+      "prosemirror-keymap", "prosemirror-history",
+    ],
+  },
   build: {
     rollupOptions: {
       output: {
@@ -80,6 +94,9 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // 使用真实 jsdom 存储，避免 Node 新增的全局 WebStorage 覆盖浏览器环境。
+    execArgv: process.allowedNodeEnvironmentFlags.has("--no-experimental-webstorage")
+      ? ["--no-experimental-webstorage"] : [],
     globals: true,
     testTimeout: 15000,
     pool: "forks",

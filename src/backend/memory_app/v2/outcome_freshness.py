@@ -28,7 +28,7 @@ from .outcome_source_reads import (
     SourceOwnerSelection, SourceReadRecords, bind_source_reader, outcome_scope, read_scope, source_scope,
 )
 from .links import similarity
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .projects import scene_of
 
 
@@ -363,7 +363,7 @@ class OutcomeFreshness:
             if sources != value['sources']:
                 raise OutcomeFreshnessError('outcome_prepared_source_changed')
             for source in sources:
-                if source.get('verified') and get('stale', version='@1').changed(
+                if source.get('verified') and get('stale', version=PINNED_VERSIONS['stale']['version']).changed(
                         source['frozen'], source['frozen'], reference=self.now())['reasons']:
                     raise OutcomeFreshnessError('outcome_prepared_source_expired')
         return value
@@ -721,7 +721,7 @@ class OutcomeFreshness:
                              *(node for previous in history_current for node in previous['nodes'])]:
                     purposes.intersection_update(node['effective_purposes'])
                 changed = current['revision'] != frozen['revision'] or current['content'] != frozen['content']
-                reasons = get('stale', version='@1').changed(frozen, current, reference=self.now())['reasons']
+                reasons = get('stale', version=PINNED_VERSIONS['stale']['version']).changed(frozen, current, reference=self.now())['reasons']
                 current_sources.append({'material': descriptor, 'snapshot': snapshot, 'origin': origin,
                     'privacy_only': changed or bool(reasons) or source.get('role') in {'initial_admission', 'redo_inheritance'}})
                 ceiling = {'origin': origin, 'source': descriptor, 'previous': source['snapshot'],
@@ -908,7 +908,7 @@ class OutcomeFreshness:
                 if self._origin(owner) != origin:
                     raise OutcomeFreshnessError('outcome_source_origin_changed')
                 current = self._source(owner, self._source_reader(owner, reader), frozen['source_type'], frozen['id'])
-                difference = get('stale', version='@1').changed(frozen, current, reference=reference)
+                difference = get('stale', version=PINNED_VERSIONS['stale']['version']).changed(frozen, current, reference=reference)
             except (RecognitionConflict, RecordLineageError, FileNotFoundError, PermissionError, sqlite3.Error) as error:
                 unavailable.append({'kind': frozen['kind'], 'id': frozen['id'],
                     'reason': str(error) if isinstance(error, OutcomeFreshnessError) else 'outcome_source_unavailable'})
@@ -965,7 +965,7 @@ class OutcomeFreshness:
     def _project_fresh(self, reader, fact, identities=None):
         task = {'text': fact['task_text'], 'created_at': fact['created_at'], 'project_id': fact['project_id'],
             'scene': fact['scene'], 'excluded_ids': [item['source']['frozen']['id'] for item in fact['sources'] if item.get('source')]}
-        return get('stale', version='@1').fresh(task, self._fresh_candidates(reader, fact, identities), score_text=similarity)
+        return get('stale', version=PINNED_VERSIONS['stale']['version']).fresh(task, self._fresh_candidates(reader, fact, identities), score_text=similarity)
 
     def _read_fresh(self, reader, fact):
         projection = reader.read(FRESH, fact['document_id'])
@@ -1095,7 +1095,7 @@ class OutcomeFreshness:
                 changes.append({key: deepcopy(item[key]) for key in
                     ('kind', 'id', 'project_id', 'source_type', 'from_revision', 'to_revision', 'reasons')}
                     | {'replacement_id': observed['replaced_by']})
-                if get('outcome_update', version='@1')('current_context', item):
+                if get('outcome_update', version=PINNED_VERSIONS['outcome_update']['version'])('current_context', item):
                     contexts.append({'kind': item['source_type'], 'id': item['id'], 'revision': item['to_revision'],
                         'project_id': item['project_id']})
                     if shared:
@@ -1116,7 +1116,7 @@ class OutcomeFreshness:
                         if qualified.authorized and qualified.source_evidence_complete:
                             current_replacement = self._source(replacement_owner, replacement_reader,
                                 'recognition', replacement.object_id)
-                            if not get('stale', version='@1').changed(current_replacement, current_replacement,
+                            if not get('stale', version=PINNED_VERSIONS['stale']['version']).changed(current_replacement, current_replacement,
                                     reference=self.now())['reasons']:
                                 contexts.append({'kind': 'insight', 'id': replacement.object_id,
                                     'revision': replacement.revision, 'project_id': item['project_id']})

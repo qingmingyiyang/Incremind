@@ -10,7 +10,7 @@ def test_settings_hands_canonical_model_route_work_to_developer_without_renderer
     settings = _read("src/frontend/src/features/rebuild/RebuildSettingsDisplay.jsx")
     developer = _read("src/frontend/src/features/rebuild/DeveloperStudio.jsx")
     ai_engine = _read("src/frontend/src/features/rebuild/AIEnginePage.jsx")
-    api = _read("src/frontend/src/features/rebuild/rebuildSettingsApi.js")
+    api = _read('src/frontend/src/features/settings/rebuildSettingsApi.js')
     assert "ModelRouteAuthorityPanel" not in settings
     assert "ModelRouteAuthorityPanel" in developer
     assert "domain=model-execution&page=providers" in settings
@@ -63,7 +63,7 @@ def test_model_studio_advanced_values_are_uncontrolled_and_not_serialized() -> N
 
 def test_test_lab_route_prompt_recipe_and_video_claims_match_backend_behavior() -> None:
     api = _read("src/backend/api/routes/product/developer_test_lab.py")
-    frontend_api = _read("src/frontend/src/features/rebuild/rebuildSettingsApi.js")
+    frontend_api = _read('src/frontend/src/features/settings/rebuildSettingsApi.js')
     endpoint = api[api.index("async def developer_studio_test_lab"):len(api)]
     assert 'route_key=route_key' in endpoint
     assert 'source=str(body.get("prompt_source") or "")' in endpoint

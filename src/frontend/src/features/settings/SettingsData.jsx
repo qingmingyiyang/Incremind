@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Row, Switch, Icon } from '../../shared/ui';
 import { formatBytes } from '../../shared/lib/formatBytes';
-import { listMemorySnapshots, createMemorySnapshot, createRollbackPlan, restoreMemorySnapshot, loadMemoryRestore, resumeMemoryRestore, releaseRestorePreview } from '../rebuild/localMemoryVaultApi';
+import { listMemorySnapshots, createMemorySnapshot, createRollbackPlan, restoreMemorySnapshot, loadMemoryRestore, resumeMemoryRestore, releaseRestorePreview } from './localMemoryVaultApi';
 import { compareDateValues, formatLocalShortDate } from '../../shared/lib/time';
 import { deviceIdentity, isDeviceIdentity, userStorageKey } from '../../shared/api/deviceTransport';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
@@ -11,8 +11,9 @@ import { settingsApi } from './settingsApi';
 import { DailyInspirationSettings } from './DailyInspirationSettings';
 import { BackupDownloadButton, BackupImportButton } from './BackupTransferControls';
 import { BackupScheduleSettings } from './BackupScheduleSettings';
+import { WeeklyNumbersSettings } from './WeeklyNumbersSettings';
 import './SettingsSupport.css';
-export function SettingsData({ projectId, scheduleRefresh = 0, loadSnapshots = listMemorySnapshots, createSnapshot = createMemorySnapshot, checkIntegrity = settingsApi.integrity }) {
+export function SettingsData({ projectId, scheduleRefresh = 0, focusImport = false, loadSnapshots = listMemorySnapshots, createSnapshot = createMemorySnapshot, checkIntegrity = settingsApi.integrity }) {
   const [open, setOpen] = useState(true), [snapshots, setSnapshots] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [snapshotError, setSnapshotError] = useState(false), [loadingSnapshots, setLoadingSnapshots] = useState(false);
   const [transferBusy, setTransferBusy] = useState(false);
@@ -76,8 +77,15 @@ export function SettingsData({ projectId, scheduleRefresh = 0, loadSnapshots = l
     setSignalBusy(true); setSignalError(false);
     invalidateSignals(enabled ? signals.enabled : false);
     const operationEpoch = signalEpoch();
-    try { const value = await settingsApi.saveSignals(enabled, signals.revision); if (gate.isCurrent(token)) { if (signalEpoch() === operationEpoch) setSignalsEnabled(value.enabled); setSignals(value); } }
-    catch { if (gate.isCurrent(token)) { if (signalEpoch() === operationEpoch) setSignalsEnabled(signals.enabled); setSignalError(true); } }
+    const identity = deviceIdentity();
+    try {
+      const value = await settingsApi.saveSignals(enabled, signals.revision);
+      if (signalEpoch() === operationEpoch && isDeviceIdentity(identity)) setSignalsEnabled(value.enabled);
+      if (gate.isCurrent(token)) setSignals(value);
+    } catch {
+      if (signalEpoch() === operationEpoch && isDeviceIdentity(identity)) setSignalsEnabled(signals.enabled);
+      if (gate.isCurrent(token)) setSignalError(true);
+    }
     finally { if (gate.isCurrent(token)) setSignalBusy(false); }
   }
   async function clearSignals() {
@@ -277,11 +285,12 @@ export function SettingsData({ projectId, scheduleRefresh = 0, loadSnapshots = l
   const displayedRestore = restoreStatus || (previousRestore?.error_code ? 'failed' : { prepared: 'prepared_restart_required', queued: 'restore_queued', adopting: 'restore_queued', adopted: previousRestore?.runtime_ready ? 'adopted' : 'adoption_pending', failed: 'failed' }[previousRestore?.state] || '');
   const restoreLocked = ['restored_relaunching', 'recovery_pending_relaunch', 'restore_queued', 'restore_unknown', 'restart_required'].includes(displayedRestore);
   return <div className="settings-data-layout">
+    <WeeklyNumbersSettings key={scope.key} scopeKey={scope.key}/>
     <h2 className="settings-support-cap">备份<span>{snapshots ? snapshots.length : '—'}</span></h2>
     <section className="settings-card settings-backup-card">
       <Row dot={<span className="settings-glyph"><Icon name="save" size={18}/></span>} title="备份" expanded={open}
         trailing={<><BackupImportButton key={scope.key} scopeKey={scope.key} blocked={busy || restoring || restoreLocked}
-          onBusyChange={setTransferBusy} onImported={imported}/><button type="button" className="settings-support-button is-primary" disabled={busy || loadingSnapshots || restoring || restoreLocked || transferBusy} onClick={backup}>{busy ? '备份中' : '立即备份'}</button>{error && <span role="alert" title={error}>✕ <button type="button" aria-label="重试创建备份" disabled={busy || loadingSnapshots || restoring || restoreLocked || transferBusy} onClick={backup}>重试</button></span>}{snapshotError && <span role="alert" title="backup_read_failed">✕ <button type="button" aria-label="重试读取备份" disabled={busy || loadingSnapshots || restoring || restoreLocked} onClick={reloadSnapshots}>重试</button></span>}</>}
+          onBusyChange={setTransferBusy} onImported={imported} focusOnOpen={focusImport}/><button type="button" className="settings-support-button is-primary" disabled={busy || loadingSnapshots || restoring || restoreLocked || transferBusy} onClick={backup}>{busy ? '备份中' : '立即备份'}</button>{error && <span role="alert" title={error}>✕ <button type="button" aria-label="重试创建备份" disabled={busy || loadingSnapshots || restoring || restoreLocked} onClick={backup}>重试</button></span>}{snapshotError && <span role="alert" title="backup_read_failed">✕ <button type="button" aria-label="重试读取备份" disabled={busy || loadingSnapshots || restoring || restoreLocked} onClick={reloadSnapshots}>重试</button></span>}</>}
         onOpen={() => setOpen(value => !value)}/>
       {open && <>
         <div className="settings-backup-timeline" role="group" aria-label="备份时间线">

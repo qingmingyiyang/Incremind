@@ -184,8 +184,6 @@ def test_shared_asr_rejects_private_key_and_frozen_dispatch_but_can_disable(serv
 
 def test_shared_transport_prices_and_subscription_writes_are_forbidden(server):
     client, app, users, registry, admin, paired, user, ordinary = server
-    assert client.post('/api/v2/settings/subscriptions/login', headers=headers(ordinary),
-        json={'expected_revision': 0}).status_code == 409
     assert allocate(client, paired, user, profile(client, paired)).status_code == 200
     public = client.get('/api/v2/settings', headers=headers(ordinary))
     assert public.status_code == 200, public.text

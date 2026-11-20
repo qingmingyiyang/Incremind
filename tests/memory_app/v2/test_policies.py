@@ -15,7 +15,11 @@ from backend.memory_app.v2.policies.types import (
 
 def test_all_active_versions_and_pipeline_steps_are_registered():
     expected = {'organize', 'place', 'extract', 'route', 'scope', 'retrieve',
-                'rank', 'strength', 'forget', 'enough', 'compose', 'trigger', 'consolidate', 'image_read', 'handoff', 'reask', 'outcome_correction', 'review', 'elsewhere', 'gap', 'search', 'retry', 'continuation', 'style'}
+                'rank', 'strength', 'forget', 'enough', 'compose', 'trigger', 'consolidate', 'image_read',
+                'handoff', 'reask', 'outcome_correction', 'review', 'elsewhere', 'gap', 'search', 'retry',
+                'continuation', 'style', 'steer', 'watch', 'rerank', 'vector', 'ladder', 'material_analysis',
+                'context_preparation', 'agent_data', 'angle_route', 'project_angle_learning', 'situation_pack',
+                'evidence_pick', 'link_fetch', 'skill_render'}
     assert set(policies.ACTIVE) == expected
     for name, version in policies.ACTIVE.items():
         assert policies.get(name, version=version) is policies.get(name)
@@ -42,7 +46,7 @@ def test_registration_and_nested_override_restore_after_exception():
             raise RuntimeError('synthetic override exit')
         assert policies.get('rank') is alternative
     assert policies.get('rank') is original
-    assert policies.ACTIVE['rank'] == '@2'
+    assert policies.ACTIVE['rank'] == '@4'
 
 
 def test_duplicate_registration_is_rejected_without_replacing_original():
@@ -59,7 +63,7 @@ def test_invalid_override_does_not_change_other_versions(options):
         with policies.override(**options):
             pytest.fail('invalid override entered')
     assert policies.ACTIVE == before
-    assert policies.version('rank') == '@2'
+    assert policies.version('rank') == '@4'
 
 
 def test_async_overrides_are_local_to_each_evaluation():
@@ -144,17 +148,18 @@ def test_scope_place_enough_and_trigger_preserve_current_decisions():
 ])
 @policies.override(scope='@1', extract='@1', place='@1')
 def test_frozen_versions_are_deterministic_and_capture_temporary_selection(kind, pipeline):
-    selected = '@9110'
-    try:
-        policies.get('rank', version=selected)
-    except ValueError:
-        policies.register('rank', selected)(lambda value: -value.score)
+    selected = '@3'
     versions = pipelines.versions_for_turn(kind)
-    names = sorted((*pipelines.PIPELINES[pipeline], *pipelines.DEPENDENCIES[pipeline]))
-    if kind in {'project.answer', 'workbench.route'}:
+    dependencies = set((*pipelines.PIPELINES[pipeline], *pipelines.DEPENDENCIES[pipeline]))
+    if kind in {'project.answer', 'project.task'}:
+        dependencies.add('steer')
+    if kind == 'project.task':
+        dependencies.add('context_preparation')
+    names = sorted(dependencies)
+    if kind in {'project.answer', 'project.task', 'workbench.route'}:
         names.append('search')
     assert tuple(versions) == tuple(names)
-    assert versions == {name: '@1' if name in {'scope', 'extract'} else policies.ACTIVE[name]
+    assert versions == {name: '@1' if name in {'scope', 'extract', 'place'} else policies.ACTIVE[name]
                         for name in names}
     first = json.dumps(versions, ensure_ascii=False, separators=(',', ':')).encode()
     assert first == json.dumps(pipelines.versions_for_turn(kind), ensure_ascii=False, separators=(',', ':')).encode()

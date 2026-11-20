@@ -91,6 +91,18 @@ def _extract_normalized_usage(response: Any) -> dict[str, int]:
     return normalized
 
 
+def sum_usage(*observations):
+    """累计已有的用量观测，保留计数不完整的标记。"""
+    observed_only = any(isinstance(value, dict) and value.get('observed_only') is True for value in observations)
+    observations = [_extract_normalized_usage({"usage": value}) for value in observations]
+    keys = {key for value in observations for key in value}
+    return {
+        key: sum(value[key] for value in observations if key in value)
+        for key in keys
+        if all(type(value[key]) is int and value[key] >= 0 for value in observations if key in value)
+    } | ({'observed_only': True} if observed_only else {})
+
+
 def _first_nonnegative_int(source: Any, *keys: str) -> int | None:
     for key in keys:
         value = _nonnegative_int(_lookup(source, key))

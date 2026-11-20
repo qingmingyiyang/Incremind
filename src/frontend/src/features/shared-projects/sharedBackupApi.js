@@ -1,6 +1,6 @@
 import { productFetch, downloadProductFile } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 import { ownedSharedBackups, sharedBackup, sharedBackupImport } from './sharedBackupViews';
 
 const base = '/api/v2/server/shared-projects', part = encodeURIComponent;

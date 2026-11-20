@@ -17,6 +17,16 @@ from backend.shared.llm.openai_sdk import ResponseEventProjection
 from backend.shared.llm.openai_responses import ResponsesError
 
 
+def test_usage_aggregation_preserves_partial_observations_and_counter_aliases():
+    from backend.shared.llm.message_metadata import sum_usage
+
+    assert sum_usage() == {}
+    assert sum_usage({'observed_only': True}, None) == {'observed_only': True}
+    assert sum_usage({'prompt_tokens': 3, 'completion_tokens': 2},
+        {'input_tokens': 4, 'observed_only': True}) == {
+            'input_tokens': 7, 'output_tokens': 2, 'total_tokens': 5, 'observed_only': True}
+
+
 def _event(*, reason='max_output_tokens', usage=None):
     response = {'status': 'incomplete', 'incomplete_details': {'reason': reason},
         'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'private terminal text'}]}]}

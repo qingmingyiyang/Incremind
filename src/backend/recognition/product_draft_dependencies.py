@@ -4,6 +4,9 @@ from dataclasses import dataclass
 import json
 import re
 
+from .contracts import RecognitionConflict
+from .original_sources import original, resolve, source_store
+
 _ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')
 PRODUCT_DRAFT_OWNER_FIELDS = frozenset({'product_turn_id', 'task_draft_operation_id',
     'task_draft_operation_revision', 'task_execution_id', 'task_execution_revision',
@@ -255,7 +258,6 @@ def _answer_source(reader, scope, document, revision, *, turn_id):
 
 
 def _material_document(reader, scope, material, snapshot):
-    from backend.memory_app.original_sources import document_roots
     from .document_filings import filing_experience
     own = type(scope)(scope.user_id, material['project_id'])
     document = reader.read('documents', material['id'])
@@ -441,3 +443,49 @@ def read_product_draft_dependencies(reader, scope, payload):
     if bound is None:
         raise ProductDraftDependencyError('product draft is unavailable')
     return bound
+
+
+def document_roots(reader, scope, refs, *, optional=False):
+    if not isinstance(refs,(list,tuple)):
+        raise RecognitionConflict('original references are invalid')
+    result = {}
+    workspace_ids = {ref.get('source_id') for ref in refs if isinstance(ref,Mapping)
+                     and isinstance(ref.get('source_id'),str)
+                     and ref.get('locator') == 'workspace://' + ref['source_id']}
+    for ref in refs:
+        if not isinstance(ref,Mapping) or not isinstance(ref.get('source_id'),str):
+            raise RecognitionConflict('original references are invalid')
+        identity, locator = ref['source_id'],ref.get('locator','')
+        if isinstance(locator, str) and locator.startswith(('outcome://', 'conversation://')):
+            conversation = locator.startswith('conversation://')
+            marker = reader.read(ANSWER_OUTCOMES if conversation else RESTORATIONS, identity)
+            if (marker is None or locator != ('conversation://' if conversation else 'outcome://') + identity
+                    or marker.payload.get('project_id') != scope.project_id):
+                raise RecognitionConflict('restored document source is unavailable')
+            document_id = marker.payload.get('document_id')
+            experience_id = f'experience-legacy-{document_id}-r1'
+            experience = reader.read('recognition_experiences', experience_id)
+            try:
+                bound = product_draft_source(reader, scope, document_id, 1)
+                retained = read_product_draft_dependencies(reader, scope, experience.payload) if experience else None
+            except ProductDraftDependencyError as error:
+                raise RecognitionConflict(str(error)) from error
+            if (bound is None or retained != bound or experience is None or experience.payload.get('state') != 'active'
+                    or experience.payload.get('scope') != {'user_id': scope.user_id, 'project_id': scope.project_id}):
+                raise RecognitionConflict('restored document experience is unavailable')
+            result[('experience', experience_id)] = experience.revision
+            continue
+        segment_of_workspace = (identity in workspace_ids and isinstance(locator,str)
+                                and re.fullmatch(r'text:[0-9]+:[0-9]+',locator) is not None)
+        kind = 'workspace' if locator == 'workspace://' + identity or segment_of_workspace else 'source'
+        if isinstance(locator,str) and locator.startswith(('workspace://','source://')) and locator != ('workspace://' if kind=='workspace' else 'source://') + identity:
+            raise RecognitionConflict('original reference identity is invalid')
+        # Synthetic historical documents may have no surviving L0. If a policy
+        # exists or a workspace locator is supplied, loss must fail closed.
+        if optional and kind == 'source' and source_store(reader).read('sources',identity) is None:
+            if reader.read('source_egress_original_source_policies',identity):
+                raise RecognitionConflict('original is unavailable')
+            continue
+        bound = resolve(reader,scope,identity,kind=kind)
+        result[bound] = original(reader,scope,*bound).revision
+    return tuple((kind,identity,revision) for (kind,identity),revision in sorted(result.items()))

@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from backend.memory_app.backup import restore_runtime
+from backend.memory_app.backup import backup_runtime, prune_automatic_backups, restore_runtime
 from backend.memory_app.v2.backup_schedule import BackupSchedule
 from backend.memory_app.v2.daily import DailyBackup
 from core.aggregate_repository_factory import AggregateRepositoryFactory
@@ -94,3 +94,17 @@ def test_restored_running_checkpoint_reconciles_its_actual_completed_snapshot(ru
     assert settled['status'] == 'done' and settled['snapshot_id'] == result['snapshot_id']
     assert len(list(retained.parent.iterdir())) == 1
     assert (restored / 'workspace' / 'note.md').read_text() == 'synthetic schedule original'
+
+
+def test_retention_recognizes_calendar_slots_and_preserves_malformed_ones(runtime):
+    root, _records = runtime
+    backups = root / '..rebuild-data-recovery' / 'snapshots'
+    valid = ('2026-11-01', 'week-2026-11-02', 'month-2026-11')
+    malformed = ('2026-11-31', 'week-2026-11-03', 'month-2026-13')
+    snapshots = {key: backup_runtime(root, backups, snapshot_id=f'snap-auto-{index:02}',
+        automatic=True, job_id=key).snapshot_root for index, key in enumerate((*valid, *malformed))}
+
+    prune_automatic_backups(backups, keep=0)
+
+    assert all(not snapshots[key].exists() for key in valid)
+    assert all(snapshots[key].is_dir() for key in malformed)

@@ -17,7 +17,7 @@ from ..answer_effective import NativeAnswerSnapshot
 from ..answer_proof import read_answer_input
 from ..kernel.receipt_projection import frozen_public_turn_requests
 from ..kernel.route_source_snapshot import native_source_connection
-from .policies import get, version
+from .policies import PINNED_VERSIONS, get, version
 from .shared_projects import SharedProjectError
 from .turn_message_order import COLLECTION as MESSAGES, TurnMessageOrder
 
@@ -495,7 +495,7 @@ class SteerLearning:
                 result.append({'event_id': row.object_id, 'via': fact['via'], 'type': fact['category'],
                     'direction': fact['direction'], 'turn_id': fact['target_turn_id'], 'before': fact['before'],
                     'after': fact['after'], '_row': row, '_qualified': qualified})
-            return get('consolidate', version='@3')(None, operation='events', events=result)
+            return get('consolidate', version=PINNED_VERSIONS['steer_consolidation']['version'])(None, operation='events', events=result)
 
     def countable_events(self, reader, *, project=None, seen_event_ids=None, record_errors=False):
         view = self.freshness._reader(reader)
@@ -637,18 +637,18 @@ class SteerLearning:
         with self.records.begin() as tx:
             self.sources.stage_auxiliary_input(tx, turn, events)
             tx.commit()
-        messages = get('consolidate', version='@3')(None, operation='messages',
+        messages = get('consolidate', version=PINNED_VERSIONS['steer_consolidation']['version'])(None, operation='messages',
             text=turn.request['input']['text'], constraints=CANDIDATE_SOURCE_CONSTRAINTS)
         output, metadata = turn.generate(messages, response_model=SteerLearningOutput, max_tokens=1000,
             input_observer=self.sources.capture_model_input)
-        selected = get('consolidate', version='@3')(None, operation='selected', events=events, event_ids=output.event_ids)
+        selected = get('consolidate', version=PINNED_VERSIONS['steer_consolidation']['version'])(None, operation='selected', events=events, event_ids=output.event_ids)
         selected_roots = set()
         for event in selected:
             for qualified in event['_qualified']:
                 for source in qualified['privacy_ceiling']['sources']:
                     selected_roots.update((source['origin']['namespace'], *identity)
                         for identity in original_identities(self.records, source['previous']))
-        if not get('consolidate', version='@3')(None, operation='accept', events=events, event_ids=output.event_ids,
+        if not get('consolidate', version=PINNED_VERSIONS['steer_consolidation']['version'])(None, operation='accept', events=events, event_ids=output.event_ids,
                 expected_ids=event_ids, kind=output.kind, source_count=len(selected_roots)):
             raise RecognitionConflict('steer_learning_output_evidence_invalid')
         eligible_targets = {item['id']: item for event in selected for qualified in event['_qualified']

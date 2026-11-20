@@ -25,6 +25,7 @@ from .model_config import ModelConfigurationError
 from .processing_lease import ProcessingLeaseConflict
 from backend.memory_app.workspace_media_url import media_platform
 from core.product_core.local_document_text_extractor import BuiltinDocumentTextExtractor, LocalDocumentInputError
+from core.product_core.cloud_asr_provider_settings import DEEPSEEK_ASR_MODEL
 from . import workspace_audio as audio
 from . import workspace_generation as generation
 from . import workspace_links as links
@@ -100,8 +101,25 @@ async def _read_existing_source(owner, item, project_id, item_id, run_id, asr_ta
     return item, item["source_text"]
 
 
+def _vision_requires_remote(owner, project_id, materials):
+    from .source_egress import SourceEgressService
+    from .v2.privacy import freeze_turn_materials, is_private_project
+
+    records = owner.items.records
+    if is_private_project(records, project_id):
+        return False
+    configuration = owner.models.vision_binding()
+    if configuration['mode'] == 'remote' and configuration['has_key'] and egress_allowed(
+            records, owner.models, project_id, 'vision'):
+        return False
+    allowed, _ = freeze_turn_materials(records, owner.models, project_id, materials,
+        authority=SourceEgressService(records), purpose='generation')
+    return bool(allowed)
+
+
 async def _read_file_source(owner, item, project_id, item_id, run_id, asr_target, checkpoint, validate_remote):
     from backend.recognition import RecognitionConflict
+    from backend.shared.llm.deepseek_tools import is_official_deepseek_base_url
     from backend.shared.llm.oxr_gateway import is_oxr_endpoint
     from .uploaded_media import original_path, UploadedImageReference
     from .v2.image_read import read_uploaded_images, effective_image_read, uploaded_images
@@ -129,9 +147,10 @@ async def _read_file_source(owner, item, project_id, item_id, run_id, asr_target
     # 资料资格沿用原 generation 上限，识图外发另查 vision 独立开关。
     allowed, _ = freeze_turn_materials(owner.items.records, owner.models, project_id, materials,
         authority=SourceEgressService(owner.items.records), purpose='generation')
-    remote = (configuration['mode'] == 'remote' and bool(allowed)
+    remote = (configuration['mode'] == 'remote' and configuration['has_key'] and bool(allowed)
         and egress_allowed(owner.items.records, owner.models, project_id, 'vision')
-        and is_oxr_endpoint(configuration.get('base_url') or '', configuration.get('model')))
+        and (is_oxr_endpoint(configuration.get('base_url') or '', configuration.get('model'))
+             or is_official_deepseek_base_url(configuration.get('base_url') or '')))
     if remote:
         source = await run_in_threadpool(read_uploaded_images, owner, project_id, item_id, run_id, UploadedImageReference)
         source = _text(source, 'source_text')
@@ -143,6 +162,9 @@ async def _read_file_source(owner, item, project_id, item_id, run_id, asr_target
             original_path(owner.runtime_root, item), 'application/pdf')
     except LocalDocumentInputError as error:
         if error.code == 'document_text_empty':
+            validate()
+            if _vision_requires_remote(owner, project_id, materials):
+                raise ValueError('vision_remote_disabled') from None
             raise ValueError('source_text_empty') from None
         raise
     validate()
@@ -155,7 +177,7 @@ async def _read_file_source(owner, item, project_id, item_id, run_id, asr_target
 async def _read_media_source(reader, owner, item, project_id, item_id, run_id, validate_remote):
     media = await run_in_threadpool(reader, item["media_request_url"], owner.runtime_root,
         project_id=project_id, item_id=item_id, run_id=run_id,
-        validate_remote=lambda: validate_remote("asr"))
+        validate_remote=lambda: validate_remote("asr"), models=owner.models)
     source = media["source_text"]
     if not isinstance(source, str) or not source.strip():
         raise ValueError("source_text_empty")
@@ -201,10 +223,23 @@ async def _read_audio_source(owner, item, project_id, item_id, run_id, asr_targe
         if item["input_kind"] == "video" and asr_target is None:
             transcription_path, _ = await run_in_threadpool(audio._cloud_audio_derivative,
                 transcription_path, owner.runtime_root, run_id)
+        deepseek = bool(asr_target and asr_target.get('model') == DEEPSEEK_ASR_MODEL)
+
+        def validate_audio_remote():
+            validate_remote('asr')
+            if deepseek and audio._audio_original_identity(original_path(owner.runtime_root, item)) != original_identity:
+                raise ValueError('audio_transcription_evidence_invalid')
+
+        audio_run_id = run_id
+        if deepseek:
+            await run_in_threadpool(validate_audio_remote)
+            audio_run_id = await run_in_threadpool(audio._deepseek_audio_run, owner.items.records, project_id, item_id, run_id,
+                                                   original_identity)
+
         output = await run_in_threadpool(audio._transcribe_output, transcription_path, owner.runtime_root,
-            project_id, item_id, run_id, validate_remote=lambda: validate_remote("asr"))
+            project_id, item_id, audio_run_id, validate_remote=validate_audio_remote, models=owner.models)
         source = str(output["text"]).strip()
-        checkpoint = audio._make_audio_transcription(item, owner.runtime_root, run_id, output, original_identity,
+        checkpoint = audio._make_audio_transcription(item, owner.runtime_root, audio_run_id, output, original_identity,
             store_kind="rebuild" if asr_target else "workspace_asr_internal")
         item = owner.items.update(item_id, project_id, {"processing"}, expected_run_id=run_id,
             source_text=source, audio_transcription=checkpoint)
@@ -222,8 +257,23 @@ async def _read_audio_source(owner, item, project_id, item_id, run_id, asr_targe
 
 
 async def _read_image_source(owner, item, project_id, item_id, run_id, asr_target, checkpoint, validate_remote):
-    from .uploaded_media import read_uploaded_image
-    source = await run_in_threadpool(read_uploaded_image, owner, item, project_id, item_id, run_id)
+    from core.product_core.local_ocr_provider import LocalOcrProviderError
+    from .uploaded_media import UploadedImageReference, group_entries
+
+    try:
+        source = await run_in_threadpool(owner.read_images, project_id, item_id, run_id, UploadedImageReference)
+    except LocalOcrProviderError as error:
+        if str(error) in {'Windows OCR returned no text', 'local OCR provider returned empty text'}:
+            row = owner.items.item_for(item_id, project_id)
+            owner.items.processing_lease.guard(item_id, project_id, run_id)
+            materials = [{'type': 'original_item', 'id': item_id, 'revision': row.revision, 'project_id': project_id}]
+            if len(group_entries(owner.items.records, row.payload)) == 1 and _vision_requires_remote(
+                    owner, project_id, materials):
+                raise ValueError('vision_remote_disabled') from None
+        raise ValueError('image_processing_failed') from None
+    except Exception:
+        # 外部异常可能带有原件路径或提供方内容，保留固定错误。
+        raise ValueError('image_processing_failed') from None
     if not isinstance(source, str):
         raise ValueError('source_text_empty')
     if source:
@@ -250,7 +300,7 @@ async def _read_xhs_images_source(owner, item, project_id, item_id, run_id, capt
     validate()
     media = await run_in_threadpool(_read_captured_note, capture, owner.runtime_root,
         project_id=project_id, item_id=item_id, run_id=run_id, allow_nonvideo=True,
-        validate_remote=lambda: validate_remote('asr'))
+        validate_remote=lambda: validate_remote('asr'), models=owner.models)
     validate()
     if not isinstance(media['source_text'], str) or not media['source_text'].strip():
         raise ValueError('source_text_empty')
@@ -474,10 +524,70 @@ class WorkspaceIntake:
                                   platform=platform, content_kind="video", media_request_url=url,
                                   stage_created=stage_created, created_item_id=created_item_id))
         # Fetch before creating an item so rejected addresses never become retryable work.
-        content = await run_in_threadpool(links._fetch_url, url)
+        title = None
+        try:
+            content = await run_in_threadpool(links._fetch_url, url)
+        except HTTPException as error:
+            content, title = await self._remote_fetch(project_id, url, error)
         _check_intake_bytes(len(content.encode('utf8')))
-        return self.items.create(project_id, "link", urlsplit(url).hostname or url, content, url=url,
+        return self.items.create(project_id, "link", title or urlsplit(url).hostname or url, content, url=url,
             stage_created=stage_created, created_item_id=created_item_id)
+
+    def _personal_deepseek_key(self):
+        """个人生成配置是官方 DeepSeek 且保存了密钥时返回密钥值；共享配置和订阅返回 None。"""
+        from backend.shared.llm.deepseek_tools import generation_deepseek_secret_ref
+        row = self.items.records.read('recognition_model_config', 'generation')
+        reference = generation_deepseek_secret_ref(row.payload) if row is not None else None
+        if reference is None or not self.models.secrets.has_secret(reference):
+            return None
+        access = getattr(self.models, 'server_model_access', None)
+        if access is not None and access.selection('generation')['mode'] == 'shared':
+            return None
+        public = self.models.public()['generation']
+        if public.get('server_managed') or public.get('subscription_binding') is not None:
+            return None
+        value = self.models.secrets.get_snapshot(reference).value
+        return value if value and '\x00' not in value else None
+
+    async def _remote_fetch(self, project_id, url, error):
+        """本机抓取失败后按 link_fetch 策略交给 DeepSeek 代抓；条件不满足时原样抛出本机错误。"""
+        from backend.shared.llm.deepseek_tools import DeepSeekFetchError, fetch_markdown
+        from .v2.policies import get
+        from .v2.privacy import egress_allowed, is_private_project
+        records = self.items.records
+        policy = get('link_fetch')()
+        if error.detail not in policy['fallback_on']:
+            raise error
+        key = self._personal_deepseek_key()
+        # 链接在创建资料前抓取，此时还没有单条资料，资料级私密无从设置。
+        allowed = links.remote_fetch_allowed(error.detail, policy=policy,
+            personal_deepseek_key=key is not None,
+            generation_egress_open=egress_allowed(records, self.models, project_id, 'generation'),
+            private_project=is_private_project(records, project_id), private_source=False)
+        if not allowed:
+            raise error
+        receipt_id = 'link-fetch-' + uuid4().hex
+        receipt = {'id': receipt_id, 'at': _now(), 'project_id': project_id, 'url': url,
+            'provider': 'deepseek', 'method': 'fetch', 'count': 1, 'status': 'dispatched', 'error_code': None}
+
+        def write(payload, expected_revision):
+            with records.begin() as tx:
+                tx.put('v2_link_fetch_receipts', receipt_id, payload, expected_revision=expected_revision)
+                tx.commit()
+        # 先登记再发送，发送后更新结果；密钥不进回执。
+        write(receipt, 0)
+        try:
+            result = await run_in_threadpool(fetch_markdown, url, key)
+        except DeepSeekFetchError as failure:
+            write({**receipt, 'status': 'failed', 'error_code': failure.code}, 1)
+            if failure.code == 'link_fetch_failed':
+                raise error from None
+            raise HTTPException(502, failure.code) from None
+        except BaseException:
+            write({**receipt, 'status': 'failed', 'error_code': 'deepseek_fetch_request_failed'}, 1)
+            raise
+        write({**receipt, 'status': 'succeeded'}, 1)
+        return links.remote_link_text(result.content, result.title)
 
     @_admitted
     async def add_file(self, project_id: str = Form("default"), file: UploadFile = File(...)):
@@ -626,7 +736,13 @@ class WorkspaceIntake:
         )
         configuration = _authorization_snapshot(self.models, asr_target)
         authorization_models = SimpleNamespace(public=lambda: configuration)
+        link_asr = (current['input_kind'] not in {'audio', 'video'}
+            and (current.get('platform') in {'bilibili', 'xiaohongshu'}
+                 or xhs_capture is not None and xhs_capture.content_kind == 'video'))
         for purpose, target in (("generation", generation_target), ("asr", asr_target)):
+            # 链接先读取字幕或图文，实际转写沿同一次冻结目标逐次复核。
+            if purpose == 'asr' and link_asr:
+                continue
             if target and not egress_allowed(self.items.records, authorization_models, project_id, purpose):
                 code = ("private_project_remote_blocked" if is_private_project(self.items.records, project_id)
                         else "remote_disabled")
@@ -667,6 +783,8 @@ class WorkspaceIntake:
             if actual is not None:
                 current_configuration = _authorization_snapshot(self.models, actual if kind == "asr" else asr_target)
                 current_models = SimpleNamespace(public=lambda: current_configuration)
+                if kind == 'asr' and link_asr and is_private_project(self.items.records, project_id):
+                    raise ModelConfigurationError('private_project_remote_blocked')
                 if (not egress_allowed(self.items.records, current_models, project_id, kind)
                         or _settings_revision(current_configuration) != consent["settings_revision"]):
                     raise ModelConfigurationError("remote_processing_target_changed")
@@ -813,7 +931,10 @@ class WorkspaceIntake:
         except Exception as exc:
             # Keep provider text and credentials out of the persisted/public error.
             safe_errors = {"source_text_empty", "source_text_too_large", "asr_unavailable", "audio_transcription_failed",
+                           "media_asr_credentials_rejected", "media_asr_access_denied",
+                           "vision_remote_disabled",
                            "remote_processing_target_changed", "private_source_remote_blocked", "audio_transcription_evidence_invalid",
+                           "private_project_remote_blocked",
                            "model_output_incomplete", "model_output_missing_content", "model_response_invalid",
                            "material_analysis_budget_insufficient", "material_analysis_invalid",
                            "material_analysis_capacity_unavailable",

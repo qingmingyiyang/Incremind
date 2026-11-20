@@ -149,7 +149,7 @@ export function ContextPanel({ kind = 'ask', receipt = {}, activeLayer, onClose,
     {navigation}
     {reading.key === key && reading.error && <p role="alert">{reading.error} · <button type="button" disabled={loading} onClick={loadFeedback}>重试</button></p>}
     {kind === 'ask' && <details ref={ladder} className="context-section" open><summary>引用与阶梯</summary><LadderTrace trace={receipt.trace ?? []} layers={receipt.layers} citations={ladderEntries} onOpenCitation={onOpenCitation}/></details>}
-    {(kind === 'ask' || entries.some(entry => entry.supplemented || entry.situation_pack)) && <details className="context-section" aria-label="条目"><summary>条目</summary>{entries.map((entry, index) => {
+    {(kind === 'ask' || entries.some(entry => entry.supplemented || entry.situation_pack || externalCitationUrl(entry))) && <details className="context-section" aria-label="条目"><summary>条目</summary>{entries.map((entry, index) => {
       const url = externalCitationUrl(entry);
       const failure = failed.get(entryKey(entry));
       const sending = writing.key === key && writing.ids.has(entryKey(entry));

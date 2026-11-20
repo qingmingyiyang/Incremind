@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from backend.recognition import RecognitionConflict, WorkScope
+from backend.shared.llm.deepseek_tools import is_official_deepseek_base_url
 from backend.shared.llm.image_input import image_content
 from backend.shared.llm.pdf_input import pdf_content
 from backend.shared.llm.oxr_gateway import is_oxr_endpoint
@@ -45,8 +46,11 @@ def uploaded_images(records, runtime_root, project_id, materials):
 
 
 def _require_pdf_endpoint(images, configuration):
+    # PDF 只交给 OXR 或官方 DeepSeek OCR，其他远程连接不接收 PDF。
+    base_url = configuration.get('base_url') or ''
     if (any(Path(image['identity']['path']).suffix.lower() == '.pdf' for image in images)
-            and not is_oxr_endpoint(configuration.get('base_url') or '', configuration.get('model'))):
+            and not is_oxr_endpoint(base_url, configuration.get('model'))
+            and not is_official_deepseek_base_url(base_url)):
         raise RecognitionConflict('pdf_remote_requires_oxr')
 
 

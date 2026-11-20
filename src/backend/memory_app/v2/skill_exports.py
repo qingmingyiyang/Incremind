@@ -7,7 +7,7 @@ from backend.recognition import RecognitionError, WorkScope
 from ..source_egress import SourceEgressService
 from .insights import insight_view
 from .insight_validity import read_validity
-from .policies import get, version
+from .policies import PINNED_VERSIONS, get, version
 from .skill_package import validate_document, package_files, zip_package
 
 COLLECTION = 'v2_skill_exports'
@@ -43,7 +43,7 @@ class SkillExports:
             # 用原读模型继承候选和整理稿的场景，同一事务内读取领域资格。
             view = insight_view(reader, scope, identity, service=self.service, source_owner=self.records)
             validity = read_validity(reader, identity)
-            if view is None or not qualified.authorized or not get('skill_export', version='@1')(
+            if view is None or not qualified.authorized or not get('skill_export', version=PINNED_VERSIONS['skill_export']['version'])(
                     view, scene=scene, validity=validity, reference=reference, scope_version=scope_version):
                 raise ValueError('skill_source_unavailable')
             identities.add(identity)
@@ -63,6 +63,13 @@ class SkillExports:
         return row
 
     def _changed(self, reader, row):
+        if row.payload.get('document_origin') == 'import':
+            from .skills.import_records import import_source
+            try:
+                import_source(reader, row, self.owner_id)
+            except ValueError:
+                return True
+            return False
         saved = row.payload['sources']
         descriptors = [{key: source[key] for key in ('id', 'revision')} for source in saved]
         try:
@@ -141,9 +148,17 @@ class SkillExports:
         with self.records.begin() as tx:
             return self._view(tx, self._row(tx, project, identity))
 
-    def require_revision(self, project, identity, expected_revision):
+    def require_revision(self, project, identity, expected_revision, *, mutable=False):
         with self.records.begin() as tx:
-            return self._view(tx, self._row(tx, project, identity, expected_revision))
+            current = self._row(tx, project, identity, expected_revision)
+            if mutable:
+                self._require_mutable(current)
+            return self._view(tx, current)
+
+    @staticmethod
+    def _require_mutable(current):
+        if current.payload.get('document_origin') == 'import':
+            raise ValueError('skill_import_immutable')
 
     def sources(self, project, descriptors, scene=None, *, reader=None):
         if reader is not None:
@@ -177,8 +192,10 @@ class SkillExports:
     def edit(self, project, identity, *, expected_revision, document):
         with self.records.begin() as tx:
             current = self._row(tx, project, identity, expected_revision)
+            self._require_mutable(current)
             document = validate_document(document, source_count=len(current.payload['sources']))
             row = tx.put(COLLECTION, identity, {**current.payload, 'document': document,
+                'document_origin': 'edited',
                 'document_version': current.payload['document_version'] + 1,
                 'reviewed': False, 'reviewed_by': None}, expected_revision=current.revision)
             result = self._view(tx, row)
@@ -191,6 +208,7 @@ class SkillExports:
             raise ValueError('invalid_skill_scene')
         with self.records.begin() as tx:
             current = self._row(tx, project, identity, expected_revision)
+            self._require_mutable(current)
             frozen = self._sources(tx, project, sources, scene)
             if frozen_sources is not None and frozen != frozen_sources:
                 raise ValueError('skill_sources_changed')
@@ -201,6 +219,7 @@ class SkillExports:
             if origin is not None and origin not in origins:
                 origins.append(origin)
             row = tx.put(COLLECTION, identity, {**current.payload, 'sources': frozen,
+                'document_origin': 'generated' if origin is not None else 'edited',
                 'scene': scene, 'document': document, 'document_version': current.payload['document_version'] + 1,
                 'reviewed': False, 'reviewed_by': None,
                 'generation_turn_id': origin,
@@ -214,6 +233,7 @@ class SkillExports:
     def review(self, project, identity, *, expected_revision):
         with self.records.begin() as tx:
             current = self._row(tx, project, identity, expected_revision)
+            self._require_mutable(current)
             if self._changed(tx, current):
                 raise ValueError('skill_sources_changed')
             validate_document(dict(current.payload['document']), source_count=len(current.payload['sources']))

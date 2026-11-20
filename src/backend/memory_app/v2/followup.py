@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from backend.recognition import WorkScope, RecognitionConflict, RecognitionError
 from backend.shared.llm.model_transport import ModelInterrupted
-from backend.shared.llm.message_metadata import (_extract_normalized_usage, _estimate_input_tokens,
+from backend.shared.llm.message_metadata import (sum_usage, _estimate_input_tokens,
     _build_prompt_fallback_messages, _build_json_mode_messages)
 from ..model_config import ModelConfigurationError
 from ..recall_state import COLLECTION as RECALL
@@ -353,18 +353,6 @@ def validate_history(query, project, history, target):
         row = query.records.read(collection, identity)
         if (row.revision if row else 0) != revision:
             raise RecognitionError("history_recall_changed")
-
-
-def sum_usage(*observations):
-    """Aggregate observed counters; unknown wire calls are separately marked."""
-    observed_only = any(isinstance(value, dict) and value.get('observed_only') is True for value in observations)
-    observations = [_extract_normalized_usage({"usage": value}) for value in observations]
-    keys = {key for value in observations for key in value}
-    return {
-        key: sum(value[key] for value in observations if key in value)
-        for key in keys
-        if all(type(value[key]) is int and value[key] >= 0 for value in observations if key in value)
-    } | ({'observed_only': True} if observed_only else {})
 
 
 async def condense(query, project, question, history, *, turn_id):

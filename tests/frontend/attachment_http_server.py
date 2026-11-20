@@ -3,10 +3,13 @@ import json
 import os
 from pathlib import Path
 import sys
+from threading import Thread
 
 import uvicorn
 
-root = Path(sys.argv[1]).resolve()
+root = Path(sys.argv[1]).resolve(strict=True)
+if not root.is_relative_to(Path(__file__).resolve().parents[2] / 'work'):
+    raise ValueError('附件验收必须使用本工作树 work 目录')
 os.environ['CHRIPTMAS_APP_ROOT'] = str(root)
 from tests.memory_app.v2.test_library_unfinished import build_app
 
@@ -45,4 +48,13 @@ async def observe_requests(request, call_next):
     return response
 
 
-uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), lifespan='off', log_level='error')
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(sys.argv[2]), lifespan='off', log_level='error'))
+
+
+def stop():
+    sys.stdin.buffer.read()
+    server.should_exit = True
+
+
+Thread(target=stop, daemon=True).start()
+server.run()

@@ -325,7 +325,7 @@ class InsightLinks:
                     "content": row.payload["content"], "project_id": project, "source_refs": []} for row in entries]
                 wire_batch = None
                 if embedding_wire is not None:
-                    from .shared_rendered_preparation import RenderedEmbeddingBatch
+                    from backend.recognition_retrieval.service import RenderedEmbeddingBatch
                     wire_batch = RenderedEmbeddingBatch(projected)
 
                 class ObservedTransport:

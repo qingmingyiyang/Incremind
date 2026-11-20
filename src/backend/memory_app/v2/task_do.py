@@ -5,6 +5,7 @@ from functools import wraps
 from uuid import uuid4
 from fastapi import HTTPException
 from core.storage_provider.connection_scope import with_connection_scope
+from backend.shared.runtime_logging import log_task_failure
 from core.ai_kernel.product_admission import bundle_to_payload, bundle_from_payload
 
 from starlette.concurrency import run_in_threadpool
@@ -655,7 +656,9 @@ class TaskDo:
         receipt = dict(turn.payload['receipt']['do'])
         updates = {}
         delivery = None
+        web_sources = False
         data_operation = None
+        native_terminal = False
         try:
             request, project = values['request'], values['project_id']
             from .shared_task_context import task_query
@@ -679,6 +682,7 @@ class TaskDo:
                 await run_in_threadpool(start)
                 updates['started'] = True
             result = await run_in_threadpool(self.reader, request['turn_id'], project)
+            native_terminal = result['status'] in TERMINAL
             tools = None
             if self.execution_getter:
                 runtime, _ = self.execution_getter()
@@ -688,6 +692,7 @@ class TaskDo:
                 tools = getattr(runtime, 'agent_data_tools', None)
                 if tools is not None and await run_in_threadpool(tools.approve_explicit_import, request, runner):
                     result = await run_in_threadpool(self.reader, request['turn_id'], project)
+                    native_terminal = result['status'] in TERMINAL
             if tools is not None:
                 saved_lexicon = await run_in_threadpool(tools.saved_maintenance, request)
                 if saved_lexicon is not None:
@@ -743,8 +748,11 @@ class TaskDo:
                                 frozen_task_style(self.records, self.style_service, request)
                         if outcome_input is not None and outcome_input['document_id'] is not None and composed is None:
                             raise RecognitionConflict('outcome_composition_unavailable')
+                        from .task_web_evidence import web_refs
+
+                        web_sources = bool(web_refs(result.get('evidence_refs', [])))
                         if (composed is None and query.origin_admission is None
-                                and not (frozen_style is not None and frozen_style['text'])):
+                                and not web_sources and not (frozen_style is not None and frozen_style['text'])):
                             # 文稿继续使用原交付和出生证明，应用数据回执不进入此分支。
                             output = self.drafts.create(turn_id=request['turn_id'], project=project,
                                 operation='deliver-'+request['turn_id'], title=receipt['title'], markdown=summary,
@@ -771,9 +779,10 @@ class TaskDo:
         except AgentDataToolError as error:
             updates['failures'] = values.get('failures', 0) + 1
             receipt.update(state='failed', error=str(error))
-        except Exception:
+        except Exception as error:
+            log_task_failure(error, stage='projection' if native_terminal else 'progress')
             updates['failures'] = values.get('failures',0)+1
-            if updates['failures'] >= 3:
+            if native_terminal or updates['failures'] >= 3:
                 receipt.update(state='failed',error='task_progress_failed')
                 for key in ('experts', 'division'):
                     receipt[key] = [{**row, 'state':'failed'} if row.get('state') not in {'done','failed'} else row
@@ -781,13 +790,14 @@ class TaskDo:
         lineage_error = None
         freshness = getattr(self.query, 'outcome_freshness', None)
         source_reads = ExitStack()
+        publication_query = None
         try:
             if freshness is not None and delivery is not None:
                 runtime, _ = self.execution()
                 native_request = runtime._state.get_request(values['request']['turn_id'])
                 if native_request is None:
                     raise RecognitionConflict('outcome_native_request_unavailable')
-                source_reads.enter_context(freshness.source_scope(request=native_request))
+                publication_query = source_reads.enter_context(freshness.source_scope(request=native_request))
         except (RecognitionConflict, SharedProjectError) as error:
             lineage_error = error
         with source_reads, self.records.begin() as tx:
@@ -820,6 +830,12 @@ class TaskDo:
                         project=values['project_id'], operation='deliver-'+values['request']['turn_id'],
                         title=receipt['title'], markdown=delivery, source_request=native_request)
                     receipt['document_id'] = output['document_id']
+                    if web_sources:
+                        from .task_web_evidence import publish
+
+                        qualified_query = query if publication_query is None else publication_query
+                        publish(qualified_query, qualified_query.answer_turns.application.state.workspace_domains.items, tx,
+                            native_request, turn_id, output['document_id'], result['evidence_refs'])
                 except RecognitionConflict as error:
                     lineage_error = error
                     tx.rollback()
@@ -860,7 +876,7 @@ class TaskDo:
                             native_request=native_request, evidence_refs=result.get('evidence_refs', []),
                             basis_refs=freshness.completion_basis_refs(native_request, reader=TransactionRecords(tx)))
                         freshness.rebuild_fresh_in_uow(tx, project=values['project_id'], document_id=receipt['document_id'])
-                if receipt['state'] in {'done', 'partial', 'interrupted', 'stopped'}:
+                if receipt['state'] in {'done', 'partial', 'interrupted', 'stopped', 'failed', 'cancelled'}:
                     from .turn_frames import complete_stream
                     saved = tx.read('v2_turns', turn_id)
                     complete_stream(tx, {'thread_id': saved.payload['thread_id'],

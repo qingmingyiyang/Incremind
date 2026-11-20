@@ -115,7 +115,7 @@ def test_explicit_worker_policy_is_frozen_per_submit_not_constructor(tmp_path, i
 
 
 def test_independent_settings_installer_binds_real_model_owner_without_fixture_prebind(tmp_path, monkeypatch):
-    from backend.memory_app.v2.settings import install_settings_routes
+    from backend.memory_app.v2 import install_settings_routes
     records = SQLiteStructuredRecordStore(tmp_path / 'settings.sqlite3')
     models = ModelConfiguration(records, tmp_path, InMemorySecretStore())
     app = FastAPI()

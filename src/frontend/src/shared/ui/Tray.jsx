@@ -12,13 +12,19 @@ function canRetryJob(job) {
   return job.state === 'failed' && (job.target?.type === 'backup'
     || job.kind === 'intake' && ['item', 'turn'].includes(job.target?.type));
 }
+const countStates = [
+  ['processing', '处理中'],
+  ['pending', '待确认'],
+  ['failed', '失败'],
+];
 export function Tray({ jobs = [], onOpen, onRetry }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const trigger = useRef(null);
-  const counts = ['processing', 'pending', 'failed'].map(state => ({ state, count: jobs.filter(job => job.state === state).length }));
+  const counts = countStates.map(([state, label]) => ({ state, label, count: jobs.filter(job => job.state === state).length }));
+  const countDescription = counts.map(({ label, count }) => `${label} ${count}`).join(' · ');
   return <div className="ui-tray" onKeyDown={event => { if (event.key === 'Escape' && open) { event.preventDefault(); setOpen(false); trigger.current?.focus(); } }}>
-    <button type="button" ref={trigger} className="ui-tray-pill" aria-label="进度" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
+    <button type="button" ref={trigger} className="ui-tray-pill" aria-label="进度" aria-description={countDescription} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
       {counts.map(({ state, count }) => <span className="ui-tray-count" key={state}><StatusDot state={state}/><span>{count}</span></span>)}
     </button>
     {open && <div id={id} className="ui-tray-list" role="region" aria-label="进度列表">{jobs.map(job => <div className="ui-tray-row" key={job.id}>

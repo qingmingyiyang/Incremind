@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Workbench } from '@src/features/workbench/Workbench';
-const insight = { id: 'i1', text: '保留数字', state: 'pending', revision: 3 };
-const turn = (state = 'done') => ({ id: 'turn-1', thread_id: 'thread-1', intent: 'remember', user_text: '材料', receipt: { remember: { title: '材料标题', state, progress: { done: state === 'done' ? 4 : 1, total: 4 }, insights: [insight], related: [] } } });
+const insight = { id: 'i1', text: '保留数字', state: 'pending', revision: 3, kind: 'candidate', conditions: [] };
+const turn = (state = 'done') => ({ id: 'turn-1', thread_id: 'thread-1', scope_kind: 'personal', intent: 'remember', user_text: '材料', receipt: { remember: { title: '材料标题', state, progress: { done: state === 'done' ? 4 : 1, total: 4 }, insights: [insight], related: [] } } });
 let current, threads;
 beforeEach(() => {
  localStorage.clear(); current = []; threads = [];
@@ -11,7 +11,8 @@ beforeEach(() => {
   let value = path.endsWith('/turns') ? { thread_id: 'thread-1', turn: turn('processing') }
    : path.includes('/confirm') ? { ...insight, state: 'active' }
    : path.includes('/drop') ? { dropped: true }
-   : path.includes('/threads/') ? { id: 'thread-1', turns: current } : { items: threads };
+   : path.includes('/threads/') ? { id: current[0]?.thread_id || 'thread-1', scope_kind: 'personal', turns: current }
+   : path.includes('/library/drill') ? { insight, grown: [], documents: [], sources: [] } : { items: threads };
   return { ok: true, json: async () => value };
  }));
 });
@@ -19,8 +20,10 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const props = { projectId: 'alpha', projects: [{ id: 'alpha', name: '甲' }, { id: 'beta', name: '乙' }, { id: 'inbox', name: '收件箱' }] };
 it('shows the empty title and sends the Composer intent without composition submission', async () => {
  render(<Workbench {...props}/>); await act(async () => {});
- expect(screen.getByText('今天想记住什么？')).toBeInTheDocument();
+ expect(screen.getByText('今天要记住点什么？')).toBeInTheDocument();
  const input = screen.getByRole('textbox', { name: '输入' });
+ fireEvent.change(input, { target: { value: '/' } });
+ fireEvent.click(screen.getByRole('menuitem', { name: /记住.*存进资料库/ }));
  fireEvent.change(input, { target: { value: 'https://example.com' } });
  fireEvent.compositionStart(input); fireEvent.keyDown(input, { key: 'Enter' });
  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/turns'))).toHaveLength(0);
@@ -32,7 +35,7 @@ it('shows the empty title and sends the Composer intent without composition subm
 });
 it('loads a thread and confirms by exact project and revision', async () => {
  threads = [{ id: 'thread-1', title: '材料' }]; current = [turn()];
- render(<Workbench {...props}/>); await act(async () => {});
+ render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {});
  fireEvent.click(screen.getByRole('button', { name: '确认' })); await act(async () => {});
  expect(JSON.parse(fetch.mock.calls.find(([url]) => String(url).includes('/confirm'))[1].body)).toEqual({ project_id: 'alpha', expected_revision: 3 });
  expect(screen.getByLabelText('已确认')).toBeInTheDocument();
@@ -40,9 +43,10 @@ it('loads a thread and confirms by exact project and revision', async () => {
 it('navigates to a new thread after starting a new conversation from an old thread URL', async () => {
  threads = [{ id: 'thread-old', title: '旧对话' }]; current = [{ ...turn(), thread_id: 'thread-old' }];
  const navigate = vi.fn(); render(<Workbench {...props} threadId="thread-old" turnId="turn-old" onNavigate={navigate}/>); await act(async () => {});
- fireEvent.click(screen.getByRole('button', { name: '新对话' })); fireEvent.change(screen.getByRole('textbox'), { target: { value: '新材料' } }); fireEvent.click(screen.getByRole('button', { name: '发送' })); await act(async () => {});
+ fireEvent.click(screen.getByRole('button', { name: '更多', exact: true }));
+ fireEvent.click(screen.getByRole('menuitem', { name: '新对话' })); fireEvent.change(screen.getByRole('textbox'), { target: { value: '新材料' } }); fireEvent.click(screen.getByRole('button', { name: '发送' })); await act(async () => {});
  const body = JSON.parse(fetch.mock.calls.find(([url]) => String(url).endsWith('/turns'))[1].body);
- expect(body).not.toHaveProperty('thread_id'); expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'alpha', thread_id: 'thread-1' });
+ expect(body).not.toHaveProperty('thread_id'); expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'alpha', thread_id: 'thread-1', scope_kind: 'personal' });
  expect(JSON.parse(localStorage.getItem('chriptmas-v2-thread:alpha'))).toBe('thread-1');
 });
 it('keeps the current URL when adding a turn to the same thread', async () => {
@@ -53,7 +57,7 @@ it('keeps the current URL when adding a turn to the same thread', async () => {
 });
 it('drops an inspiration with exact revision and removes its chip', async () => {
  threads = [{ id: 'thread-1', title: '灵感' }]; current = [{ ...turn(), intent: 'inspiration', receipt: { inspiration: { insight } } }];
- render(<Workbench {...props}/>); await act(async () => {}); fireEvent.click(screen.getByRole('button', { name: '丢弃' })); await act(async () => {});
+ render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {}); fireEvent.click(screen.getByRole('button', { name: '丢弃' })); await act(async () => {});
  expect(JSON.parse(fetch.mock.calls.find(([url]) => String(url).includes('/drop'))[1].body)).toEqual({ project_id: 'alpha', expected_revision: 3 });
  expect(screen.queryByText('保留数字')).not.toBeInTheDocument();
 });
@@ -130,17 +134,17 @@ it('releases acquired audio tracks when recorder construction fails', async () =
 });
 it('ignores a late poll after confirming an insight', async () => {
  vi.useFakeTimers(); threads = [{ id: 'thread-1', title: '材料' }]; current = [turn('processing')];
- render(<Workbench {...props}/>); await act(async () => {});
+ render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {});
  let resolvePoll;
  fetch.mockImplementation(url => String(url).includes('/confirm') ? Promise.resolve({ ok: true, json: async () => ({ ...insight, state: 'active' }) }) : new Promise(resolve => { resolvePoll = resolve; }));
  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
  fireEvent.click(screen.getByRole('button', { name: '确认' })); await act(async () => {});
- await act(async () => resolvePoll({ ok: true, json: async () => ({ turns: [turn('processing')] }) }));
+ await act(async () => resolvePoll({ ok: true, json: async () => ({ id: 'thread-1', scope_kind: 'personal', turns: [turn('processing')] }) }));
  expect(screen.getByLabelText('已确认')).toBeInTheDocument(); expect(screen.queryByRole('button', { name: '确认' })).not.toBeInTheDocument();
 });
 it('polls a processing thread at 1.5 seconds and stops when settled', async () => {
  vi.useFakeTimers(); threads = [{ id: 'thread-1', title: '材料' }]; current = [turn('processing')];
- render(<Workbench {...props}/>); await act(async () => {});
+ render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {});
  const calls = () => fetch.mock.calls.filter(([url]) => String(url).includes('/threads/thread-1')).length;
  expect(calls()).toBe(1); await act(async () => { await vi.advanceTimersByTimeAsync(1499); }); expect(calls()).toBe(1);
  current = [turn()]; await act(async () => { await vi.advanceTimersByTimeAsync(1); }); expect(calls()).toBe(2);
@@ -149,21 +153,21 @@ it('polls a processing thread at 1.5 seconds and stops when settled', async () =
 it('sends untagged inspiration to inbox and navigates to its actual scope', async () => {
  const navigate = vi.fn(); render(<Workbench {...props} onNavigate={navigate}/>); await act(async () => {});
  fireEvent.change(screen.getByRole('textbox'), { target: { value: '灵感 数字更清晰' } }); fireEvent.click(screen.getByRole('button', { name: '发送' })); await act(async () => {});
- expect(JSON.parse(fetch.mock.calls.find(([url]) => String(url).endsWith('/turns'))[1].body)).toMatchObject({ project_id: 'inbox', intent: 'inspiration' });
- expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'inbox', thread_id: 'thread-1' });
+ expect(JSON.parse(fetch.mock.calls.find(([url]) => String(url).endsWith('/turns'))[1].body)).toEqual({ project_id: 'inbox', text: '灵感 数字更清晰' });
+ expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'inbox', thread_id: 'thread-1', scope_kind: 'personal' });
 });
 it('resolves project names and scene tags before uploading files', async () => {
  const navigate = vi.fn(); render(<Workbench {...props} onNavigate={navigate}/>); await act(async () => {});
  fireEvent.change(screen.getByRole('textbox'), { target: { value: '#乙/工作 材料' } });
- expect(screen.getByText('#乙/工作')).toBeInTheDocument(); fireEvent.click(screen.getByRole('button', { name: '发送' })); await act(async () => {});
+ expect(screen.getByLabelText('发送范围和动作')).toHaveTextContent('#乙/工作'); fireEvent.click(screen.getByRole('button', { name: '发送' })); await act(async () => {});
  expect(JSON.parse(fetch.mock.calls.find(([url]) => String(url).endsWith('/turns'))[1].body)).toMatchObject({ project_id: 'beta', text: '#乙/工作 材料' });
- expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'beta', thread_id: 'thread-1' });
+ expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'beta', thread_id: 'thread-1', scope_kind: 'personal' });
 });
 it('resolves the builtin default project from another scope when no default record is loaded', async () => {
  const navigate = vi.fn(); render(<Workbench projectId="me" projects={[{ id: 'me', name: '我' }]} onNavigate={navigate}/>); await act(async () => {});
  fireEvent.change(screen.getByRole('textbox'), { target: { value: '#默认/阅读 灵感 数字更清晰' } }); fireEvent.click(screen.getByRole('button', { name: '发送' })); await act(async () => {});
- expect(JSON.parse(fetch.mock.calls.find(([url]) => String(url).endsWith('/turns'))[1].body)).toMatchObject({ project_id: 'default', intent: 'inspiration' });
- expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'default', thread_id: 'thread-1' });
+ expect(JSON.parse(fetch.mock.calls.find(([url]) => String(url).endsWith('/turns'))[1].body)).toEqual({ project_id: 'default', text: '#默认/阅读 灵感 数字更清晰' });
+ expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'default', thread_id: 'thread-1', scope_kind: 'personal' });
 });
 it('uses the actual renamed builtin project and rejects its old display name', async () => {
  const navigate = vi.fn(); render(<Workbench projectId="me" projects={[{ id: 'me', name: '我' }, { id: 'inbox', name: '待整理' }]} onNavigate={navigate}/>); await act(async () => {});
@@ -171,7 +175,7 @@ it('uses the actual renamed builtin project and rejects its old display name', a
  expect(screen.getByRole('alert')).toHaveTextContent('项目未找到 · 修改标签'); expect(input).toHaveValue('#收件箱 灵感 材料');
  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/turns'))).toBe(false);
  fireEvent.change(input, { target: { value: '#待整理 灵感 材料' } }); fireEvent.click(screen.getByRole('button', { name: '发送' })); await act(async () => {});
- expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'inbox', thread_id: 'thread-1' });
+ expect(navigate).toHaveBeenCalledWith('workbench', { project_id: 'inbox', thread_id: 'thread-1', scope_kind: 'personal' });
 });
 
 it('uploads multiple files independently into the same workbench thread', async () => {
@@ -198,9 +202,9 @@ it('opens a delivered kernel result without an approval action', async () => {
  current = [task('done')];
  fetch.mockImplementation(async (url, options) => {
   if (String(url).includes('/documents/')) return { ok: true, json: async () => ({ markdown: '# 实际成果\n\n成果正文' }) };
-  return { ok: true, json: async () => String(url).includes('/threads/') ? { turns: current } : { items: threads } };
+  return { ok: true, json: async () => String(url).includes('/threads/') ? { id: 'thread-1', scope_kind: 'personal', turns: current } : { items: threads } };
  });
- render(<Workbench {...props}/>); await act(async () => {});
+ render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {});
  expect(fetch.mock.calls.some(([url]) => String(url).includes('/approve'))).toBe(false);
  expect(screen.queryByRole('button', { name: '批准' })).not.toBeInTheDocument();
  fireEvent.click(screen.getByRole('button', { name: '打开成果' })); await act(async () => {});
@@ -213,8 +217,8 @@ it('ignores a late do document after the project changes', async () => {
  threads = [{ id: 'thread-1', title: '任务' }];
  current = [{ ...turn(), intent: 'do', receipt: { do: { title: '成果', state: 'done', document_id: 'doc-1', progress: { done: 3, total: 3 } } } }];
  let finish;
- fetch.mockImplementation(async url => String(url).includes('/documents/') ? new Promise(resolve => { finish = resolve; }) : ({ ok: true, json: async () => String(url).includes('/threads/') ? { turns: current } : { items: threads } }));
- const view = render(<Workbench {...props}/>); await act(async () => {});
+ fetch.mockImplementation(async url => String(url).includes('/documents/') ? new Promise(resolve => { finish = resolve; }) : ({ ok: true, json: async () => String(url).includes('/threads/') ? { id: 'thread-1', scope_kind: 'personal', turns: current } : { items: threads } }));
+ const view = render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {});
  fireEvent.click(screen.getByRole('button', { name: '打开成果' })); await act(async () => {});
  current = []; threads = []; view.rerender(<Workbench {...props} projectId="beta"/>); await act(async () => {});
  await act(async () => finish({ ok: true, json: async () => ({ markdown: '# 旧项目成果' }) }));
@@ -224,15 +228,15 @@ it('ignores a late do document after the project changes', async () => {
 it('reports a document read failure without inventing output', async () => {
  threads = [{ id: 'thread-1', title: '任务' }];
  current = [{ ...turn(), intent: 'do', receipt: { do: { title: '成果', state: 'done', document_id: 'doc-1', progress: { done: 3, total: 3 } } } }];
- fetch.mockImplementation(async url => String(url).includes('/documents/') ? ({ ok: false, status: 404, json: async () => ({ detail: 'missing' }) }) : ({ ok: true, json: async () => String(url).includes('/threads/') ? { turns: current } : { items: threads } }));
- render(<Workbench {...props}/>); await act(async () => {});
+ fetch.mockImplementation(async url => String(url).includes('/documents/') ? ({ ok: false, status: 404, json: async () => ({ detail: 'missing' }) }) : ({ ok: true, json: async () => String(url).includes('/threads/') ? { id: 'thread-1', scope_kind: 'personal', turns: current } : { items: threads } }));
+ render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {});
  fireEvent.click(screen.getByRole('button', { name: '打开成果' })); await act(async () => {});
  expect(screen.getByRole('alert')).toHaveTextContent('成果未打开');
 });
 it('renders organization progress and expert states without visible role text', async () => {
  threads = [{ id: 'thread-1', title: '研究任务' }];
- current = [{ id: 'do-agents', intent: 'do', receipt: { do: { title: '研究任务', state: 'researching', task_id: null, research_turn_id: 'research-do', progress: { done: 0, total: 4 }, experts: [{ role: '研究员', state: 'running' }, { role: '审阅员', state: 'done' }, { role: '分析员', state: 'failed' }] } } }];
- render(<Workbench {...props}/>); await act(async () => {});
+ current = [{ id: 'do-agents', scope_kind: 'personal', intent: 'do', receipt: { do: { title: '研究任务', state: 'researching', task_id: null, research_turn_id: 'research-do', progress: { done: 0, total: 4 }, experts: [{ role: '研究员', state: 'running' }, { role: '审阅员', state: 'done' }, { role: '分析员', state: 'failed' }] } } }];
+ render(<Workbench {...props} threadId="thread-1"/>); await act(async () => {});
  const progress = screen.getByRole('img', { name: '研究 · 准备 · 批准 · 成果' });
  expect(progress.children).toHaveLength(4);
  for (const role of ['研究员', '审阅员', '分析员']) {
@@ -254,9 +258,11 @@ it('rereads a collection thread and displays every independent video receipt', a
 });
 
 it('shows the do receipt context percentage from the actual frozen parts', async () => {
- threads=[{id:'thread-1',title:'干活'}]; current=[{id:'turn-1',thread_id:'thread-1',intent:'do',
+ threads=[{id:'thread-1',title:'干活'}]; current=[{id:'turn-1',thread_id:'thread-1',scope_kind:'personal',intent:'do',
  receipt:{do:{title:'成果',state:'done',progress:{done:3,total:3},
  context:{window:1000,parts:[{key:'instruction',tokens:50},{key:'question',tokens:75}]}}}}];
  render(<Workbench {...props} threadId="thread-1"/>);await act(async()=>{});
- expect(screen.getByRole('button',{name:'本次上下文'})).toHaveTextContent('◯ 12.5%');
+ fireEvent.click(screen.getByRole('button',{name:'本次上下文'}));
+ fireEvent.click(screen.getByText('技术详情'));
+ expect(screen.getByLabelText('总量')).toHaveTextContent('125 / 1000 12.5%');
 });

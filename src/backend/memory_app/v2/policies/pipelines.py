@@ -55,6 +55,6 @@ def versions_for_turn(kind):
     if kind == 'memory.skill_export':
         return {'scope': version('scope'), 'skill_export': '@1', 'skill_author': '@1'}
     selections = {name: version(name) for name in interfaces_for_turn(kind)}
-    if kind in {'project.answer', 'workbench.route'}:
+    if kind in {'project.answer', 'project.task', 'workbench.route'}:
         selections['search'] = version('search')
     return selections

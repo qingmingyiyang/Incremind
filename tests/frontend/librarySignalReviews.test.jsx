@@ -51,7 +51,7 @@ it('hides zero reviews and leaves the original constraint and memo actions intac
   reviews = []; mount(); await settle();
   fireEvent.click(screen.getByRole('button', { name: '资料库更多' })); await settle();
   expect(screen.queryByRole('menuitem', { name: /纠偏/ })).not.toBeInTheDocument();
-  expect(screen.getAllByRole('menuitem').map(row => row.textContent)).toEqual(['现在整理 0/10', '约束 0', '备忘']);
+  expect(screen.getAllByRole('menuitem').map(row => row.textContent)).toEqual(['提炼灵感', '现在整理 0/10', '导出为 skill', '使用记录 —', '约束 0', '备忘']);
   expect(screen.getByRole('button', { name: '原资料库认识' })).toBeInTheDocument();
 });
 

@@ -14,12 +14,15 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from backend.recognition import RecognitionConflict
+from backend.shared.llm.base_url import ModelConfigurationError, validate_generation_egress as _validate_generation_egress
 from backend.security.secrets import build_model_secret_store, SecretStore
 from backend.shared.llm.litellm_gateway import LiteLLMCompletionGateway, ModelRetryControl, _model_transport_failure
 from backend.shared.llm.json_mode import StructuredResponseDecodeError
 from backend.shared.llm.openai_responses import (ResponsesCompletion, ResponsesError, ProviderBackgroundOptions,
     ProviderResumeOnlyOptions, ProviderResponseCursor)
 from backend.shared.llm.model_capabilities import ModelCapabilities, is_official_terra
+from backend.shared.llm.deepseek_tools import (
+    OCR_TOTAL_SECONDS, DeepSeekOcrGateway, is_official_deepseek_base_url, messages_contain_pdf)
 from backend.shared.llm.oxr_gateway import OxrImageGateway, is_oxr_endpoint
 from backend.shared.llm.model_transport import (
     ModelTransportError, ModelTransportTimeout, ModelInterrupted, OwnedAttemptInterruption,
@@ -46,10 +49,6 @@ _GOVERNED_CONFIGURATION_FIELDS = (
 )
 _ROUTING_DIGEST = re.compile(r"[a-f0-9]{64}")
 _LOG = logging.getLogger(__name__)
-
-
-class ModelConfigurationError(ValueError):
-    pass
 
 
 class ModelResponseDecodeError(ModelConfigurationError):
@@ -315,6 +314,11 @@ class ModelConfiguration:
         instant = at if at is not None else datetime.now(timezone.utc)
         saved = self.records.read(PRICES, purpose)
         revision = saved.revision if saved else 0
+        known = official_prices(configuration.get('provider', ''), configuration.get('model', ''),
+                                configuration.get('base_url', ''))
+        rates = known.at(instant) if known is not None else None
+        if rates is not None:
+            return {'rates': rates, 'source': known.source, 'revision': revision, 'editable': False}
         current_binding = configuration_binding(configuration)
         saved_binding = saved.payload.get('configuration') if saved else None
         same_configuration = saved_binding == current_binding
@@ -326,11 +330,7 @@ class ModelConfiguration:
                 == {key: value for key, value in current_binding.items() if key != 'server_model_binding'})
         if saved and same_configuration:
             return {'rates': dict(saved.payload['rates']), 'source': 'manual', 'revision': revision, 'editable': True}
-        known = official_prices(configuration.get('provider', ''), configuration.get('model', ''),
-                                configuration.get('base_url', ''))
-        rates = known.at(instant) if known is not None else None
-        return {'rates': rates, 'source': known.source if rates is not None else None,
-                'revision': revision, 'editable': rates is None}
+        return {'rates': None, 'source': None, 'revision': revision, 'editable': True}
 
     def update_model_prices(self, purpose, rates, *, expected_revision, expected_configuration_revision):
         self._require_independent(purpose)
@@ -1141,8 +1141,10 @@ class ModelConfiguration:
             return _GenerationEgressLease()
 
         validate()
+        # 官方 DeepSeek 的 PDF 走 OCR 接口，图片仍走 deepseek-flash 的图片输入。
+        ocr = is_official_deepseek_base_url(cfg['base_url']) and messages_contain_pdf(messages)
         gateway_factory = (OxrImageGateway if is_oxr_endpoint(cfg['base_url'], cfg['model'])
-                           else self._gateway_factory)
+                           else DeepSeekOcrGateway if ocr else self._gateway_factory)
         gateway = gateway_factory(provider=cfg['provider'], model=cfg['model'],
             base_url=cfg['base_url'], api_key=None, api_key_provider=lambda: cfg['api_key'],
             egress_guard=guard, egress_purpose='media_image_read',
@@ -1151,7 +1153,8 @@ class ModelConfiguration:
         sink = self.price_wire_sink(wire_attempt_sink, purpose='vision', configuration=cfg, max_output_tokens=max_tokens)
         try:
             options = {'wire_attempt_sink': sink} if sink is not None else {}
-            timeout = 60 if timeout_seconds is None else timeout_seconds
+            # OCR 总时长上限 180 秒，期限需覆盖上传、识别与返回。
+            timeout = (OCR_TOTAL_SECONDS + 20 if ocr else 60) if timeout_seconds is None else timeout_seconds
             if retry_policy is not None:
                 if not callable(retry_policy):
                     raise ModelConfigurationError('model_retry_policy_invalid')
@@ -1757,29 +1760,6 @@ def _generation_snapshot_identity(snapshot: dict) -> tuple[object, ...]:
 def _gateway_budget_snapshot(gateway):
     reader = getattr(gateway, "input_budget_snapshot", None)
     return reader() if callable(reader) else None
-
-
-def _validate_generation_egress(snapshot: dict) -> None:
-    """Validate the saved destination again at the boundary before wiring."""
-
-    base_url = snapshot.get("base_url")
-    model = snapshot.get("model")
-    if snapshot.get("provider") != "openai" or not isinstance(base_url, str) or not base_url.strip() or not isinstance(model, str) or not model.strip():
-        raise ModelConfigurationError("model_egress_not_configured")
-    try:
-        parsed = urlsplit(base_url)
-    except ValueError:
-        raise ModelConfigurationError("model_egress_endpoint_invalid") from None
-    host = parsed.hostname.lower() if parsed.hostname else ""
-    if parsed.username or parsed.password or parsed.query or parsed.fragment or not host:
-        raise ModelConfigurationError("model_egress_endpoint_invalid")
-    is_loopback = host in {"localhost", "127.0.0.1", "::1"}
-    if is_loopback:
-        if parsed.scheme not in {"http", "https"}:
-            raise ModelConfigurationError("model_egress_endpoint_invalid")
-        return
-    if parsed.scheme != "https" or snapshot.get("allow_remote") is not True:
-        raise ModelConfigurationError("model_egress_remote_not_consented")
 
 
 def _validate_current(validate_current: Callable[[], None] | None) -> None:

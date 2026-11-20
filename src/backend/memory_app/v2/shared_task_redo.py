@@ -13,7 +13,7 @@ from .outcome_source_reads import SourceReadRecords, task_dependency_scope
 from .shared_auxiliary import _qualified_commit
 from .shared_history import historical_origin
 from .shared_rendered_preparation import _query_current
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 KIND = 'shared-task-redo-v1'
@@ -45,7 +45,7 @@ def _strict_sources(freshness, sources, reader):
         current = freshness._source(owner, freshness._source_reader(owner, reader), frozen['source_type'], frozen['id'])
         if (current['incarnation'] != frozen['incarnation'] or current['revision'] != frozen['revision']
                 or current['content'] != frozen['content'] or current['manual_forgotten'] or current['replaced_by']
-                or get('stale', version='@1').changed(frozen, current, reference=freshness.now())['reasons']):
+                or get('stale', version=PINNED_VERSIONS['stale']['version']).changed(frozen, current, reference=freshness.now())['reasons']):
             raise RecognitionConflict('shared_task_redo_source_changed')
     return qualified
 

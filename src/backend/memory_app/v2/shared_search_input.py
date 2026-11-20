@@ -1,31 +1,14 @@
 from copy import deepcopy
 
 from backend.recognition import RecognitionConflict
-
-
-_FIELDS = {'schema_version', 'producer', 'parent_turn_id', 'round', 'question', 'key', 'input_ref',
-           'binding_ref', 'result_ref', 'model_request_id', 'receipt_ref'}
-_QUESTION_FIELDS = {'schema_version', 'producer', 'parent_turn_id', 'question', 'key', 'manifest_ref'}
-
-
-def validate_search_input_value(value):
-    fields = _QUESTION_FIELDS if isinstance(value, dict) and value.get('producer') == 'question' else _FIELDS
-    if (not isinstance(value, dict) or set(value) != fields
-            or type(value['schema_version']) is not int or value['schema_version'] != 1
-            or any(not isinstance(value[key], str) or not value[key]
-                for key in fields - {'schema_version', 'round'})
-            or fields == _FIELDS and (value['producer'] != 'rag-decision'
-                or type(value['round']) is not int or value['round'] < 1
-                or value['key'] != value['parent_turn_id'] + ':rag:' + str(value['round']))
-            or fields == _QUESTION_FIELDS and value['key'] != value['parent_turn_id']):
-        raise RecognitionConflict('shared_search_input_changed')
-
-
-def validate_search_input_shape(request, value):
-    validate_search_input_value(value)
-    if (value['parent_turn_id'] == request['turn_id']
-            or request['desired_outcome'] != 'web.search' or request['input']['text'] != value['question']):
-        raise RecognitionConflict('shared_search_input_changed')
+from .task_search_admission import (
+    FIELDS as TASK_FIELDS,
+    _FIELDS as _FIELDS,
+    _QUESTION_FIELDS as _QUESTION_FIELDS,
+    read_task_search_parent,
+    validate_search_input_value as validate_search_input_value,
+    validate_search_input_shape as validate_search_input_shape,
+)
 
 
 def question_facts(query, parent, question, key):
@@ -57,7 +40,22 @@ def current_search_input(query, value):
     validate_search_input_value(value)
     if value['producer'] == 'question':
         return question_facts(query, value['parent_turn_id'], value['question'], value['key'])[0]
+    if value['producer'] == 'task':
+        task_facts(query, value)
+        return value
     return decision_facts(query, value['parent_turn_id'], value['round'], value['question'])[0]
+
+
+def task_facts(query, value):
+    from .search import _execution_records, _native_search_snapshot
+    from .shared_rendered_preparation import _query_current
+    from .shared_task_materials import read_task_material_item
+
+    _query_current(query)
+    snapshot = _native_search_snapshot(_execution_records(query), value['parent_turn_id'])
+    request = read_task_search_parent(snapshot, value)
+    read_task_material_item(query, request)
+    return request
 
 
 def decision_facts(query, parent, number, question):
@@ -150,14 +148,14 @@ def _read_decision(store, parent, number, question):
 
 
 def validate_search_claim_sql(origins, request, scope, actor_reader):
-    _validate_search_source_sql(origins, request, scope, actor_reader)
+    _validate_search_source_sql(origins, request, scope, actor_reader, live=True)
 
 
 def validate_search_publication_sql(origins, request, scope, actor_reader):
     _validate_search_source_sql(origins, request, scope, actor_reader)
 
 
-def _validate_search_source_sql(origins, request, scope, actor_reader):
+def _validate_search_source_sql(origins, request, scope, actor_reader, *, live=False):
     from .material_origin_admission import read_origin_item
     from .search import _native_search_snapshot
     from .shared_rag_materials import RAG_FIELDS
@@ -167,12 +165,19 @@ def _validate_search_source_sql(origins, request, scope, actor_reader):
         raise RecognitionConflict('material_origin_commit_owner_changed')
     scope._actor_reader(actor_reader)
     snapshot = _native_search_snapshot(origins.admission.destination.records, value['parent_turn_id'])
-    if any(event['type'] in {'turn.completed', 'turn.failed', 'turn.cancelled'}
+    if (live or value['producer'] != 'task') and any(event['type'] in {'turn.completed', 'turn.failed', 'turn.cancelled'}
             for event in snapshot.events_after(value['parent_turn_id'])):
         raise RecognitionConflict('shared_search_parent_closed')
     if value['producer'] == 'question':
         fact, parent = _read_question(snapshot, value['parent_turn_id'], value['question'], value['key'])
         identities = []
+    elif value['producer'] == 'task':
+        fact, parent = value, read_task_search_parent(snapshot, value, live=live)
+        from .shared_task_materials import KIND
+        material = snapshot.get_immutable_payload(parent['turn_id'], KIND)
+        if material is None or material[1]['proof']['privacy'] != parent['privacy']:
+            raise RecognitionConflict('shared_task_admission_privacy_changed')
+        identities = material[1]['proof']['selection']['sql_identities']
     else:
         fact, parent, prepared = _read_decision(snapshot, value['parent_turn_id'], value['round'], value['question'])
         proof = prepared['material_proof']

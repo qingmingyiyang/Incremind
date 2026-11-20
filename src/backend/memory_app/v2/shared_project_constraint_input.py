@@ -10,7 +10,7 @@ from ..transaction_records import TransactionRecords
 from .material_origin_admission import BoundMaterialOrigins
 from .material_origin_readers import qualified_record_read
 from .material_read_context import current_material_data
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .project_constraint_input import KIND, ProjectConstraintInput, constraint_markers
 from .shared_auxiliary import _qualified_commit
 
@@ -85,7 +85,7 @@ class SharedProjectConstraintInput(ProjectConstraintInput):
         return {'version': 'project-constraints@1', 'owner': owner,
             'source': {'namespace': self.query.source_namespace, 'lease': self._shared_origin.lease.payload()},
             'physical': {'actor': deepcopy(self.physical), 'shared': source_physical},
-            'project_id': project, 'items': items, 'prompt': get('constraint_scope', version='@1')().prompt(items)}
+            'project_id': project, 'items': items, 'prompt': get('constraint_scope', version=PINNED_VERSIONS['constraint_scope']['version'])().prompt(items)}
 
     def augment(self, request, store, items):
         if not self.eligible(request):

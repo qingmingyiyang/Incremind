@@ -21,5 +21,7 @@ export { FilterBar } from './FilterBar.jsx';
 export { Row } from './Row.jsx';
 export { Breadcrumb } from './Breadcrumb.jsx';
 export { Switch } from './Switch.jsx';
+export { Button } from './Button.jsx';
 export { Icon } from './Icon.jsx';
 export { CandidateHint } from './CandidateHint.jsx';
+export { WeeklyNumbers, WeeklyNumbersHistory } from './WeeklyNumbers.jsx';

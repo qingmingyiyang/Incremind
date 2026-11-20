@@ -1,9 +1,30 @@
 import pytest
 
+from datetime import datetime, timezone
+
+from backend.memory_app.model_config import ModelConfiguration
+from backend.memory_app.model_costs import PRICES, configuration_binding
+from core.storage_provider import SQLiteStructuredRecordStore
 from tests.memory_app.v2.test_settings import env
 
 
 RATES = {'input_per_million': '2', 'output_per_million': '8', 'cache_read_per_million': '0.04'}
+
+
+def test_current_catalog_precedes_an_older_manual_price_without_rewriting_it(tmp_path):
+    records = SQLiteStructuredRecordStore(tmp_path / 'records.sqlite3')
+    owner = ModelConfiguration(records, tmp_path)
+    current = {'revision': 1, 'provider': 'openai', 'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com'}
+    manual = {key: '3' for key in RATES}
+    with records.begin() as tx:
+        saved = tx.put(PRICES, 'generation', {'configuration': configuration_binding(current), 'rates': manual}, expected_revision=0)
+        tx.commit()
+
+    historical = owner.model_prices('generation', configuration=current, at=datetime(2026, 9, 1, tzinfo=timezone.utc))
+    assert historical == {'rates': manual, 'source': 'manual', 'revision': saved.revision, 'editable': True}
+    quoted = owner.model_prices('generation', configuration=current, at=datetime(2026, 11, 10, 2, tzinfo=timezone.utc))
+    assert quoted == {'rates': RATES, 'source': 'deepseek-cny-2026-10-04', 'revision': saved.revision, 'editable': False}
+    assert records.read(PRICES, 'generation') == saved
 
 
 def test_verified_official_model_prices_cannot_be_overridden_by_manual_api(env):

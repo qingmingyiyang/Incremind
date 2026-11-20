@@ -1,5 +1,6 @@
 """The workbench's explicit user confirmation and dismissal actions."""
 from uuid import uuid4
+from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Query
 from starlette.concurrency import run_in_threadpool
 from starlette.background import BackgroundTask
@@ -138,22 +139,32 @@ class LibraryRead:
                     'error': observed.get('error'), 'turn_id': turn.object_id}
         return result
 
-    def insights(self, project):
+    def insights(self, project, *, reader=None):
+        if reader is not None:
+            transaction = TransactionRecords(reader)
+            if (not transaction.connection.in_transaction
+                    or Path(transaction.database_path).resolve() != Path(self.records.database_path).resolve()):
+                raise RecognitionConflict('library_reader_owner_changed')
         scope = WorkScope('local-user', project)
         items = {}
-        discovered = self.records.read_batch({'recognition_candidates': None, 'recognitions': None})
+        current = self.records if reader is None else reader
+        discovered = (self.records.read_batch({'recognition_candidates': None, 'recognitions': None})
+            if reader is None else {name: current.list(name) for name in ('recognition_candidates', 'recognitions')})
         for rows in discovered.values():
             for row in rows:
-                view = insight_view(self.records, scope, row.object_id, service=self.service)
+                view = (insight_view(self.records, scope, row.object_id, service=self.service) if reader is None
+                    else insight_view(current, scope, row.object_id, service=self.service, source_owner=self.records))
                 if view:
-                    if view['kind'] == 'candidate' and self.records.read('v2_candidate_merges', view['id']):
+                    if view['kind'] == 'candidate' and current.read('v2_candidate_merges', view['id']):
                         continue
                     if view['state'] == 'active':
-                        qualified = self.service.get_recognition(scope=scope, recognition_id=view['id'])
+                        qualified = (self.service.get_recognition(scope=scope, recognition_id=view['id'])
+                            if reader is None else self.service._qualified_recognition(
+                                current, current.read('recognitions', view['id'])))
                         if qualified is None or not qualified.authorized:
                             continue
                     items[view['id']] = {**view, 'project_id': project, 'namespace': self.namespace,
-                        'usage_count': read_usage_count(self.records, 'insight', view['id'], project)}
+                        'usage_count': read_usage_count(current, 'insight', view['id'], project)}
         return sorted(items.values(), key=lambda r: (not (r.get('pattern') and r['state'] == 'pending'), r['id']))
 
     def docs(self, project, *, include_archived=False, prepared=None):

@@ -8,6 +8,8 @@
 
 Image and PDF recognition support [SoMark OXR-1.0](docs/models.md): select remote vision, set `https://free-oxr.somark.cn/api/v1`, model `OXR-1.0`, and placeholder key `dummy`. Save and enable vision sharing. Text and scanned PDFs retain the original file and use the parsed Markdown for organization and source evidence. Private PDFs and disabled sharing use local text extraction; scanned files without extractable text report a failure. Password-protected and damaged PDFs are rejected on upload.
 
+You can also select your official DeepSeek connection for vision and enable vision sharing to read images with `deepseek-flash` and scanned PDFs with DeepSeek OCR.
+
 Linux servers with a compatible NVIDIA GPU can [run SoMark OXR on the same host](docs/oxr-server.md).
 
 **A second brain that remembers what is new.**
@@ -78,6 +80,12 @@ The workbench lets you capture material immediately and shows when the original 
 | 🧪 | Servers and multiple users | Home or cloud server deployment, device pairing, backup, and recovery. See [the server guide](docs/server.md) (Chinese). |
 
 ✅ Basic usage paths are implemented. 🧪 Optional dependencies or further real-environment validation are required. The table below states the actual validation scope; the icons do not establish coverage of every scenario.
+
+### From a confirmed method to a desktop skill
+
+Confirm the method in the library, then open its publication control and choose Codex, Claude Code, or both. On a paired Windows computer, run `apps\sync\incremind-sync.cmd run`. The client updates the managed skill directories for the selected destinations. Withdrawing publication removes the managed copy on the next sync. A name collision with a handwritten skill is shown for review.
+
+The weekly view shows recent methods, review activity and usage that can be traced to a managed skill. A session event that identifies only a skill name cannot establish its origin. Pairing, scheduling and supported session records are documented in the [desktop sync guide](docs/agents.md).
 
 ## Evaluation and verification
 
@@ -170,7 +178,7 @@ The [RAG pilot report](docs/rag-pilot.md) (Chinese) retains earlier protocols an
 
 For OpenAI Terra, use `https://api.openai.com/v1` and `gpt-6.1-terra`. This configuration uses the official Python SDK and Responses API for synchronous, asynchronous, structured, and streamed output. Keys use the existing encrypted store. See [model configuration](docs/models.md).
 
-Send the example files in [`samples/`](samples/) to the Workbench in order to try organization, project assignment, and incremental insights. The sample material is in Chinese.
+On an empty Workbench, import an existing skill directory or choose the bundled [agent working-method sample](samples/agent-methods.md). Importing shows four counts and a link to sync settings; it does not create source material. The sample is saved through the normal intake flow and offers model setup when needed. Additional Chinese examples remain in [`samples/`](samples/).
 
 <details>
 <summary>Data location, launch options, and backups</summary>
@@ -334,15 +342,17 @@ Workbench input and mobile sharing support links with Chinese paths and query te
 
 Individual vocabulary terms can be renamed, reweighted, deactivated, or restored through a preview and explicit confirmation. Concurrent changes preserve unsaved edits and require a fresh preview. Independent Hy-ASR accounts can save credentials from the web transcription settings; unknown results are recovered through the original operation, and successful saves clear the credential input.
 
+To transcribe uploaded audio and video with DeepSeek, select DeepSeek and enable transcription sharing in Settings → Models → Transcription. It reuses your personal official DeepSeek connection key.
+
 **Vocabulary correction after Hy-ASR:** the default `organize@1` pipeline sends uploaded audio or video transcripts and the same personal vocabulary to the configured auxiliary generation model for proposed local term corrections. The program validates allowed terms, original positions, overlapping edits, literal similarity, and protected content before applying edits. It accepts no free rewriting and preserves numbers, dates, negation, and already correct terms; ambiguous cases remain uncertainties. Organized notes include the corrected transcript and edit positions. Original media, raw transcripts, and quotation coordinates stay intact. Confirmation freezes the correction version, so later vocabulary changes cannot rewrite confirmed notes; retries reuse completed transcription.
 
 Correction uses the existing transmission settings, privacy guards, receipts, actual auxiliary capacity, and shared context preparation. Model failures or invalid edit proposals retain the raw transcript; capacity and source changes have explicit states. Empty vocabularies, native local hotword transcription, and ordinary text add no correction call. Long inputs may require several calls, with known usage and unknown costs recorded separately. Automated checks use synthetic ASR delivery and model transport; real recognition and correction quality remain to be evaluated. Optional `organize@2 / material_analysis@1–4` pipelines do not yet use this correction stage.
 
 **Agent data operations:** ask the workbench to read your vocabulary or propose additions, renames, weight changes, deactivation, and restoration. Review the exact changes and confirm to save; Settings uses the same user-owned SQLite vocabulary. A bundled skill defines the allowed data, fields, confirmation steps, and verified readback through three scoped tools. Explicit TXT, CSV, and JSON-array imports remain supported. Tools accept scoped vocabulary operations. See [Agent data operations](docs/agent-data-tools.md) (Chinese) for the workflow and permissions. Enabled `route@4 / agent_data@4` identifies vocabulary tasks in automatic and explicit task mode, with real domain results required for completion. Vocabulary operations use data receipts; document editing retains its original delivery contract. Isolated real-model validation passed approval, cancellation, five-action batch maintenance, stale-preview cancellation, and read-only lookup, with 20 desktop/mobile theme checks. Saving also completed after a page refresh while approval was still processing, and replay preserved the same result. The production vocabulary is preserved.
 
-**Mobile sharing:** use the [Android app](docs/android-mobile.md) (Chinese) with a device invitation, install the HTTPS web app on Android, or use Shortcuts on iPhone. The share menu accepts text, links, images, and files. Full Xiaohongshu and Bilibili share text is accepted, and multiple images can form one original. See [mobile sharing](docs/mobile-share.md) (Chinese) for pairing, retries, and shortcut setup.
+**Mobile sharing:** activate the [Incremind Android app](docs/android-mobile.md) (Chinese) with a device invitation, install the HTTPS web app on Android, or use Shortcuts on iPhone. The share menu accepts text, links, images, and files. Full Xiaohongshu and Bilibili share text is accepted, and multiple images can form one original. Incremind queues the share and returns to the source app. Open Share History from your device row in Settings or from the home-screen icon shortcut. See [mobile sharing](docs/mobile-share.md) (Chinese) for pairing, retries, and shortcut setup.
 
-**Website login:** import Bilibili or Xiaohongshu cookies in Settings → Connections so the server can reuse the session when reading that website. Bilibili also displays an official QR code for confirmation on your phone, then saves the session encrypted. Xiaohongshu browser login needs an optional runtime; a real QR code has not yet been obtained. See [website login](docs/platform-login.md) (Chinese) for usage and verification limits.
+**Website login** is available in Settings → Connections. Import a Bilibili or Xiaohongshu session there for use when reading that site. Bilibili can also issue a QR code for confirmation on your phone. The Xiaohongshu desktop tool opens the official site for sign-in and prepares the session in Incremind for your confirmation. See [website login](docs/platform-login.md) (Chinese).
 
 Open the **Companion** through the bear avatar in the upper-left corner to chat, review what you remembered this week, focus, or plan.
 
@@ -378,6 +388,9 @@ flowchart TB
   K --> P["Policy registry<br/>Prompts, thresholds, and formulas: name@version"]
   K --> G["Model gateway: LiteLLM<br/>DeepSeek / OpenAI-compatible / Local models"]
   M & Q & D --> S[("SQLite structured records<br/>Transactional writes with revision checks")]
+  API --> PUB["Publication and sync manifest<br/>memory_app/v2/skills"]
+  WIN["Paired Windows client<br/>apps/sync"] -->|Read manifest and report verified use| PUB
+  WIN -->|Update managed directories| CLIENT["Codex and Claude Code skills"]
 ```
 
 **Memory layers:** original (L0) → organized note (L1) + summary (L2) → insight (L3). Material is organized from the bottom up. Retrieval follows the reverse order to select evidence by the question's needs and available budget.
@@ -539,7 +552,7 @@ The HTTP smoke runner is available at `tools/demo_smoke.py`. Run `.\.venv\Script
 
 - **Speed:** latency varies with material length, model, selection, and cache state. Individual runs are recorded in the [evaluation overview](docs/evaluation.md). Startup maintenance, backups, and indexing also affect response times.
 - **Platform:** basic complete flows have been checked on Windows. Application deployment, CPU embeddings, and real DeepSeek Harness execution in isolation have been checked separately on Ubuntu 22.04. The application interface is currently Chinese only.
-- **Mobile sharing and website login:** OS sharing and iPhone Shortcuts await device validation; real-account QR confirmation has not been verified. Xiaohongshu sessions currently use cookie import.
+- **Mobile sharing and website login** still need device validation for OS sharing, iPhone Shortcuts, and real-account QR confirmation. The Xiaohongshu desktop tool has obtained an official QR code and passed an isolated import and reload check with synthetic session data.
 - **In progress:** validation of the mobile shell, shared projects, production public-network task submission, and real-account execution and reconnection for Claude Code and Codex.
 
 ## Acknowledgments

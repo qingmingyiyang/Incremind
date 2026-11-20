@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.memory_app.model_config import ModelConfiguration
-from backend.memory_app.v2.settings import install_settings_routes
+from backend.memory_app.v2 import install_settings_routes
 from core.storage_provider import SQLiteStructuredRecordStore
 
 

@@ -1,8 +1,8 @@
 """代理录制的纯阈值、完整性判断和已脱敏会话渲染。"""
 from dataclasses import dataclass
-from backend.shared.secret_detection import REDACTED_SECRET
 
 
+REDACTED_SECRET = '[REDACTED_SECRET]'
 _PROTOCOLS = {'chat_completions', 'messages', 'responses'}
 _ROLES = {'system', 'developer', 'user', 'assistant'}
 _LABELS = {'system': '系统', 'developer': '开发者', 'user': '用户', 'assistant': '助手'}

@@ -1,142 +1,159 @@
-from __future__ import annotations
-
-import json
-from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+from secrets import token_urlsafe
+from shutil import copyfile
+import sys
+from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
-
-from backend.api.routes.credential_capture import capture_credential
-from backend.api.routes.settings import save_provider_secret
-from backend.api.contracts import SaveProviderSecretRequest
-from backend.security import InMemorySecretStore
+from fastapi.testclient import TestClient
 
 
-class _Request:
-    def __init__(self, payload: object, *, header: str = "desktop-secret") -> None:
-        self._payload = payload
-        self.headers = {"X-Chriptmas-Desktop-Session": header}
-        self.app = SimpleNamespace(state=SimpleNamespace())
-
-    async def json(self) -> object:
-        return self._payload
+PATH = '/api/rebuild/security/credentials/capture'
 
 
-@pytest.fixture(autouse=True)
-def _desktop(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CHRIPTMAS_DESKTOP_SESSION_MODE", "desktop_production")
-    monkeypatch.setenv("CHRIPTMAS_DESKTOP_SESSION_SECRET", "desktop-secret" + "x" * 32)
-    monkeypatch.setenv("CHRIPTMAS_DESKTOP_INSTANCE_ID", "instance")
-    monkeypatch.setenv("CHRIPTMAS_DESKTOP_NONCE", "n" * 43)
-    monkeypatch.setenv("CHRIPTMAS_DESKTOP_PROTOCOL_VERSION", "desktop-loopback/1")
-    monkeypatch.setenv("CHRIPTMAS_DESKTOP_SESSION_EXPIRES_AT", "2099-01-01T00:00:00+00:00")
-    monkeypatch.setenv("CHRIPTMAS_DESKTOP_ALLOWED_ORIGIN", "http://127.0.0.1:1234")
+@pytest.fixture(scope='module')
+def desktop():
+    repository = Path(__file__).resolve().parents[4]
+    assigned = Path(os.environ['CHRIPTMAS_APP_ROOT']).resolve(strict=True)
+    assert assigned.is_relative_to(repository / 'work')
+    root = assigned / ('c-' + uuid4().hex[:6])
+    root.mkdir()
+    previous = dict(os.environ)
+    session = token_urlsafe(32)
+    audit = {'active': True, 'external': 0, 'processes': 0}
+
+    def observe(event, arguments):
+        if not audit['active']:
+            return
+        if event == 'socket.connect':
+            address = arguments[1]
+            if not isinstance(address, tuple) or address[0] not in {'127.0.0.1', '::1', 'localhost'}:
+                audit['external'] += 1
+                raise RuntimeError('credential_test_external_connection_refused')
+        elif event == 'subprocess.Popen':
+            audit['processes'] += 1
+            raise RuntimeError('credential_test_process_refused')
+
+    try:
+        kept = {key: os.environ[key] for key in ('SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT') if key in os.environ}
+        os.environ.clear()
+        os.environ.update(kept)
+        os.environ.update(CHRIPTMAS_APP_ROOT=str(root), CHRIPTMAS_DEPLOY='server',
+            HOME=str(root / 'profile'), USERPROFILE=str(root / 'profile'),
+            LOCALAPPDATA=str(root / 'local'), APPDATA=str(root / 'appdata'), PATH=str(root / 'bin'),
+            TEMP=str(root / 'temp'), TMP=str(root / 'temp'),
+            CODEX_HOME=str(root / 'codex'), CLAUDE_CONFIG_DIR=str(root / 'claude'),
+            CHRIPTMAS_COMPANION_MODE='development', LITELLM_LOCAL_MODEL_COST_MAP='True',
+            CHRIPTMAS_DESKTOP_SESSION_MODE='desktop_production', CHRIPTMAS_DESKTOP_SESSION_SECRET=session,
+            CHRIPTMAS_DESKTOP_INSTANCE_ID='credential-fixture', CHRIPTMAS_DESKTOP_NONCE=token_urlsafe(32),
+            CHRIPTMAS_DESKTOP_PROTOCOL_VERSION='desktop-loopback/1',
+            CHRIPTMAS_DESKTOP_SESSION_EXPIRES_AT=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            CHRIPTMAS_DESKTOP_ALLOWED_ORIGIN='http://127.0.0.1:1234')
+        (root / 'config').mkdir()
+        (root / 'temp').mkdir()
+        copyfile(repository / 'config/settings.toml.example', root / 'config/settings.toml')
+        sys.addaudithook(observe)
+        # server 形态先保证导入不会创建全局应用，再用真实桌面配置创建当前应用。
+        from backend.api.app import create_app
+        from backend.api.bootstrap import build_api_container
+        os.environ['CHRIPTMAS_DEPLOY'] = 'desktop'
+        container = build_api_container(root)
+        app = create_app(container)
+        client = TestClient(app, base_url='http://127.0.0.1:1234',
+            headers={'X-Chriptmas-Desktop-Session': session})
+        try:
+            yield client, container
+        finally:
+            client.close()
+        assert audit['external'] == 0 and audit['processes'] == 0
+    finally:
+        audit['active'] = False
+        os.environ.clear()
+        os.environ.update(previous)
 
 
-def _request(payload: object, *, authorized: bool = True) -> _Request:
-    header = "desktop-secret" + "x" * 32 if authorized else "wrong"
-    return _Request(payload, header=header)
+def capture(client, kind, subject, value, command):
+    return client.post(PATH, json={'credential_kind': kind, 'credential_subject': subject,
+        'value': value, 'command_id': command})
 
 
-@pytest.mark.asyncio
-async def test_capture_writes_secret_finalizes_provider_and_never_echoes_value(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = InMemorySecretStore()
-    request = _request({
-        "credential_kind": "provider_api_key",
-        "credential_subject": "openai",
-        "value": "sensitive-provider-value",
-        "command_id": "cmd-credential-0001",
-    })
-
-    finalized: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        "backend.api.provider_credentials.store_provider_credential",
-        lambda _container, provider_id, value: (finalized.append((provider_id, value)), _container.secret_store.set(f"provider:{provider_id}", value), _container.secret_store.get_generation(f"provider:{provider_id}"))[-1],
-    )
-    response = await capture_credential(request, SimpleNamespace(secret_store=store))
-
-    body = json.loads(response.body)
+def test_capture_writes_secret_finalizes_provider_and_never_echoes_value(desktop):
+    client, container = desktop
+    response = capture(client, 'provider_api_key', 'openai', 'sensitive-provider-value', 'cmd-credential-0001')
     assert response.status_code == 201
-    assert body == {"stored": True, "secret_ref": "provider:openai", "generation": 1, "authorization_revision": 1}
-    assert "sensitive-provider-value" not in response.body.decode()
-    assert store.get_snapshot("provider:openai").value == "sensitive-provider-value"
-    assert finalized == [("openai", "sensitive-provider-value")]
+    assert response.json() == {'stored': True, 'secret_ref': 'provider:openai', 'generation': 1, 'authorization_revision': 1}
+    assert 'sensitive-provider-value' not in response.text
+    saved = container.secret_store.get_snapshot('provider:openai').value == 'sensitive-provider-value'
+    assert saved
+    providers = client.get('/api/providers').json()
+    assert any(provider['provider_id'] == 'openai' and provider['has_api_key'] for provider in providers)
 
 
-@pytest.mark.asyncio
-async def test_capture_rejects_untrusted_expanded_and_replayed_requests() -> None:
-    store = InMemorySecretStore()
-    payload = {"credential_kind": "xiaohongshu_cookie", "credential_subject": "account-1", "value": "cookie-data", "command_id": "cmd-credential-0002"}
-    assert (await capture_credential(_request(payload, authorized=False), SimpleNamespace(secret_store=store))).status_code == 403
-    assert (await capture_credential(_request({**payload, "extra": True}), SimpleNamespace(secret_store=store))).status_code == 400
-    request = _request(payload)
-    assert (await capture_credential(request, SimpleNamespace(secret_store=store))).status_code == 201
-    assert (await capture_credential(request, SimpleNamespace(secret_store=store))).status_code == 409
+def test_capture_rejects_untrusted_expanded_and_replayed_requests(desktop):
+    client, _ = desktop
+    payload = {'credential_kind': 'xiaohongshu_cookie', 'credential_subject': 'account-1',
+        'value': 'cookie-data', 'command_id': 'cmd-credential-0002'}
+    assert client.post(PATH, json=payload, headers={'X-Chriptmas-Desktop-Session': 'wrong'}).status_code == 403
+    assert client.post(PATH, json={**payload, 'extra': True}).status_code == 400
+    assert client.post(PATH, json=payload).status_code == 201
+    assert client.post(PATH, json=payload).status_code == 409
 
 
-@pytest.mark.asyncio
-async def test_capture_stores_tokenhub_asr_key_without_registering_an_llm_provider() -> None:
-    store = InMemorySecretStore()
-    response = await capture_credential(
-        _request({
-            "credential_kind": "tokenhub_asr_api_key",
-            "credential_subject": "tokenhub-hy-asr",
-            "value": "tokenhub-secret",
-            "command_id": "cmd-tokenhub-asr-0001",
-        }),
-        SimpleNamespace(secret_store=store),
-    )
-    body = json.loads(response.body)
+def test_capture_stores_tokenhub_asr_key_without_registering_an_llm_provider(desktop):
+    client, container = desktop
+    before = client.get('/api/providers').json()
+    response = capture(client, 'tokenhub_asr_api_key', 'tokenhub-hy-asr', 'tokenhub-secret', 'cmd-tokenhub-asr-0001')
     assert response.status_code == 201
-    assert body["secret_ref"] == "asr:tokenhub-hy-asr"
-    assert "tokenhub-secret" not in response.body.decode()
-    assert store.get_snapshot("asr:tokenhub-hy-asr").value == "tokenhub-secret"
+    assert response.json()['secret_ref'] == 'asr:tokenhub-hy-asr'
+    assert response.json()['generation'] == response.json()['authorization_revision'] == 1
+    assert 'tokenhub-secret' not in response.text
+    saved = container.secret_store.get_snapshot('asr:tokenhub-hy-asr').value == 'tokenhub-secret'
+    assert saved
+    assert client.get('/api/providers').json() == before
 
 
-@pytest.mark.asyncio
-async def test_capture_stores_qwen_realtime_asr_key_in_dedicated_ref() -> None:
-    store = InMemorySecretStore()
-    response = await capture_credential(
-        _request({
-            "credential_kind": "qwen_realtime_asr_api_key",
-            "credential_subject": "qwen-realtime",
-            "value": "qwen-secret",
-            "command_id": "cmd-qwen-realtime-0001",
-        }),
-        SimpleNamespace(secret_store=store),
-    )
-    body = json.loads(response.body)
+def test_capture_stores_qwen_realtime_asr_key_in_dedicated_ref(desktop):
+    client, container = desktop
+    response = capture(client, 'qwen_realtime_asr_api_key', 'qwen-realtime', 'qwen-secret', 'cmd-qwen-realtime-0001')
     assert response.status_code == 201
-    assert body["secret_ref"] == "asr:qwen-realtime"
-    assert "qwen-secret" not in response.body.decode()
-    assert store.get_snapshot("asr:qwen-realtime").value == "qwen-secret"
+    assert response.json()['secret_ref'] == 'asr:qwen-realtime'
+    assert response.json()['generation'] == response.json()['authorization_revision'] == 1
+    assert 'qwen-secret' not in response.text
+    saved = container.secret_store.get_snapshot('asr:qwen-realtime').value == 'qwen-secret'
+    assert saved
 
 
-def test_legacy_provider_secret_endpoint_fails_closed_in_desktop_production() -> None:
-    with pytest.raises(HTTPException) as error:
-        save_provider_secret("openai", SaveProviderSecretRequest(api_key="not-stored"), SimpleNamespace())
-    assert error.value.status_code == 403
-    assert error.value.detail == "provider_secret_desktop_ipc_required"
+def test_legacy_provider_secret_endpoint_fails_closed_in_desktop_production(desktop):
+    client, _ = desktop
+    response = client.post('/api/providers/openai/secret', json={'api_key': 'not-stored'})
+    assert response.status_code == 403
+    assert response.json()['detail'] == 'provider_secret_desktop_ipc_required'
 
 
-@pytest.mark.asyncio
-async def test_capture_rejects_unknown_provider_before_leaving_a_secret(tmp_path) -> None:
-    store = InMemorySecretStore()
-    response = await capture_credential(
-        _request({
-            "credential_kind": "provider_api_key",
-            "credential_subject": "unknown-provider",
-            "value": "must-not-persist",
-            "command_id": "cmd-credential-unknown-provider",
-        }),
-        SimpleNamespace(
-            root_dir=tmp_path,
-            secret_store=store,
-            settings_service=SimpleNamespace(get_provider_settings=lambda: SimpleNamespace(
-                llm_provider="openai", openai_base_url="", openai_model="",
-            )),
-            invalidate_agent_graph_service=lambda: None,
-        ),
-    )
+def test_capture_rejects_unknown_provider_before_leaving_a_secret(desktop):
+    client, container = desktop
+    response = capture(client, 'provider_api_key', 'unknown-provider', 'must-not-persist', 'cmd-credential-unknown-provider')
     assert response.status_code == 400
-    assert store.has_secret("provider:unknown-provider") is False
+    assert container.secret_store.has_secret('provider:unknown-provider') is False
+
+
+def test_active_other_provider_updates_its_reference_and_legacy_alias_once(desktop):
+    client, container = desktop
+    created = client.post('/api/providers', json={'provider_id': 'fixture-local', 'name': '隔离供应商',
+        'base_url': 'http://127.0.0.1:9/v1', 'model': 'fixture-offline'})
+    assert created.status_code == 201
+    activated = client.post('/api/providers/fixture-local/activate')
+    assert activated.status_code == 200 and activated.json()['is_active'] is True
+    alias_before = container.secret_store.get_generation('provider:openai')
+    for generation, value in enumerate(('alternate-provider-value', 'alternate-provider-rotated'), 1):
+        response = capture(client, 'provider_api_key', 'fixture-local', value, 'cmd-other-provider-' + str(generation))
+        assert response.status_code == 201
+        assert response.json() == {'stored': True, 'secret_ref': 'provider:fixture-local',
+            'generation': generation, 'authorization_revision': generation}
+        assert value not in response.text
+        own = container.secret_store.get_snapshot('provider:fixture-local').value == value
+        alias = container.secret_store.get_snapshot('provider:openai').value == value
+        assert own and alias
+        assert container.secret_store.get_generation('provider:openai') == alias_before + generation

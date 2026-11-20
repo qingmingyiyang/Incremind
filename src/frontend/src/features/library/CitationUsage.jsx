@@ -4,10 +4,11 @@ import { formatLocalDate } from '../../shared/lib/time';
 
 const EMPTY_USAGE = [];
 
-export function CitationUsage({ entries = EMPTY_USAGE, onOpen }) {
-  const [open, setOpen] = useState(false);
+// initialOpen：从资料库更多菜单的使用记录打开时直接展开列表
+export function CitationUsage({ entries = EMPTY_USAGE, onOpen, initialOpen = false }) {
+  const [open, setOpen] = useState(initialOpen);
   const listId = useId();
-  useEffect(() => { setOpen(false); }, [entries]);
+  useEffect(() => { setOpen(initialOpen); }, [entries, initialOpen]);
   const expanded = open && entries.length > 0;
   return <section className="library-used-by" aria-label="被用过">
     <button type="button" className="library-used-by-toggle" title="被用过"

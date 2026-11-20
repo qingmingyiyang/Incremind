@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Row, Switch } from '../../shared/ui';
+import { Button, Row, Switch } from '../../shared/ui';
 import { formatLocalShortDate } from '../../shared/lib/time';
 import { formatBytes } from '../../shared/lib/formatBytes';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
@@ -123,8 +123,8 @@ export function SettingsUsers({ projectId, androidInvites = false }) {
             setQr(null); const issued=await usersApi.pair(user);
             if (gate.isCurrent(token)) setQr({...issued,user_id:user.user_id});
           })}>{qr?.user_id===user.user_id && !qr.android ? '重新生成' : '添加设备'}</button>
-            {androidInvites && user.role === 'user' && !user.disabled_at && !user.deletion_pending && <button type="button" disabled={busy}
-              aria-label={`给${user.name}生成 Android 邀请`} onClick={() => createAndroidInvite(user)}>生成 Android 邀请</button>}
+            {androidInvites && user.role === 'user' && !user.disabled_at && !user.deletion_pending && <Button variant="outline" disabled={busy}
+              aria-label={`给${user.name}生成 Android 邀请`} onClick={() => createAndroidInvite(user)}>生成 Android 邀请</Button>}
             <DevicePairing value={qr?.user_id===user.user_id ? qr : null} android={qr?.android === true}/></div>
           {user.disabled_at && user.role === 'user' && user.user_id !== value.caller.user_id && <DeleteConfirmation key={`${user.user_id}:${user.revision}`} name={user.name}
             label={`删除${user.name}的账号和空间`} consequence={`将永久删除 ${user.name} 的账号、空间资料、设备和访问记录。`} disabled={busy}

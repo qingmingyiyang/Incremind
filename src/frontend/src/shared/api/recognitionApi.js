@@ -50,15 +50,6 @@ export const recognitionApi = Object.freeze({
     `${API_PREFIX}/workbench?project_id=${encodeURIComponent(projectId || "default")}`,
     { fetchImpl },
   ),
-  loadGraph: ({ projectId, focus, offset = 0, limit = 40, fetchImpl } = {}) => {
-    const query = new URLSearchParams({ project_id: projectId || "default", offset: String(offset), limit: String(limit) });
-    if (focus) query.set("focus", focus);
-    return request(`${API_PREFIX}/graph?${query.toString()}`, { fetchImpl });
-  },
-  saveGraphView: ({ projectId, viewId, expectedRevision, nodeIds, positions, collapsedIds, hiddenIds, selectedIds, focusId, fetchImpl } = {}) => request(
-    `${API_PREFIX}/graph-views/${encodeURIComponent(viewId)}`,
-    { fetchImpl, method: "PUT", body: JSON.stringify({ project_id: projectId, expected_revision: expectedRevision, node_ids: nodeIds, positions, collapsed_ids: collapsedIds, hidden_ids: hiddenIds, selected_ids: selectedIds, focus_id: focusId || null }) },
-  ),
   loadSourcePolicy: ({ projectId, sourceType, sourceId, revision, fetchImpl } = {}) => request(
     `${API_PREFIX}/source-policies/${encodeURIComponent(sourceType)}/${encodeURIComponent(sourceId)}?project_id=${encodeURIComponent(projectId || "default")}&revision=${encodeURIComponent(revision)}`,
     { fetchImpl },
@@ -67,11 +58,6 @@ export const recognitionApi = Object.freeze({
     `${API_PREFIX}/source-policies/${encodeURIComponent(sourceType)}/${encodeURIComponent(sourceId)}`,
     { fetchImpl, method: "PUT", body: JSON.stringify({ project_id: projectId, expected_source_revision: expectedSourceRevision, expected_policy_revision: expectedPolicyRevision, allowed_purposes: allowedPurposes }) },
   ),
-  reviewCandidate: ({ candidateId, projectId, expectedRevision, decision, content, fetchImpl } = {}) => request(`${API_PREFIX}/candidates/${encodeURIComponent(candidateId)}`, {
-    fetchImpl,
-    method: "PATCH",
-    body: JSON.stringify({ project_id: projectId, expected_revision: expectedRevision, decision, ...(content === undefined ? {} : { content }) }),
-  }),
   splitRecognition: ({ recognitionId, projectId, expectedRevision, parts, fetchImpl } = {}) => request(`${API_PREFIX}/recognitions/${encodeURIComponent(recognitionId)}/split`, {
     fetchImpl,
     method: "POST",
@@ -95,11 +81,6 @@ export const recognitionApi = Object.freeze({
     `${API_PREFIX}/relation-proposals?project_id=${encodeURIComponent(projectId || "default")}`,
     { fetchImpl },
   ),
-  proposeRelation: ({ projectId, fromId, toId, relation, evidence, fetchImpl } = {}) => request(`${API_PREFIX}/relation-proposals`, {
-    fetchImpl,
-    method: "POST",
-    body: JSON.stringify({ project_id: projectId, from_id: fromId, to_id: toId, relation, evidence }),
-  }),
   loadDocument: ({ documentId, projectId, fetchImpl } = {}) => request(`/api/v2/library/documents/${encodeURIComponent(documentId)}?project_id=${encodeURIComponent(projectId)}`, { fetchImpl }),
   saveDocument: ({ documentId, projectId, expectedRevision, markdown, fetchImpl } = {}) => request(`/api/v2/library/documents/${encodeURIComponent(documentId)}`, {
     fetchImpl,
@@ -111,24 +92,9 @@ export const recognitionApi = Object.freeze({
     method: 'PATCH',
     body: JSON.stringify({ project_id: projectId, expected_revision: expectedRevision, restore_revision: restoreRevision }),
   }),
-  retainTaskExperience: ({ taskId, projectId, fetchImpl } = {}) => request(`${API_PREFIX}/tasks/${encodeURIComponent(taskId)}/experience`, {
-    fetchImpl,
-    method: "POST",
-    body: JSON.stringify({ project_id: projectId }),
-  }),
   loadConstraints: ({ projectId, fetchImpl } = {}) => request(`${API_PREFIX}/constraints?project_id=${encodeURIComponent(projectId)}`, { fetchImpl }),
   saveConstraint: ({ projectId, constraintId, expectedRevision, content, enabled, validFrom, validUntil, fetchImpl } = {}) => request(`${API_PREFIX}/constraints/${encodeURIComponent(constraintId)}`, {
     fetchImpl, method: "PUT", body: JSON.stringify({ project_id: projectId, expected_revision: expectedRevision, content, enabled, valid_from: validFrom, valid_until: validUntil }),
-  }),
-  saveGenerationMode: ({ mode, localEnabled, localBaseUrl, expectedRevision, fetchImpl } = {}) => request(`${API_PREFIX}/settings/generation-mode`, {
-    fetchImpl,
-    method: "PUT",
-    body: JSON.stringify({ mode, local_enabled: localEnabled === true, local_base_url: localBaseUrl, expected_revision: expectedRevision }),
-  }),
-  saveSettings: ({ purpose, baseUrl, model, apiKey, allowRemote, enabled, expectedRevision, clearApiKey, fetchImpl } = {}) => request(`${API_PREFIX}/settings`, {
-    fetchImpl,
-    method: "PUT",
-    body: JSON.stringify({ purpose, base_url: baseUrl, model, api_key: apiKey, allow_remote: allowRemote === true, enabled: enabled === true, expected_revision: expectedRevision, clear_api_key: clearApiKey === true }),
   }),
   testSettings: ({ purpose, fetchImpl } = {}) => request(`${API_PREFIX}/settings/test`, {
     fetchImpl,

@@ -260,11 +260,21 @@ class ProductTaskPlanner:
                 execution_control.checkpoint()
         decision = final_draft_decision(request, events, payloads,
             binding=frozen_division_binding(self.composition, request, self.store), drafts=self.drafts)
+        from ..v2 import task_web_evidence
+
+        web_task = (self.outcome_freshness is not None and proof_request == profile_request
+            and request['desired_outcome'] == 'project.task' and execution_control is not None
+            and request.get('agent_binding', {}).get('role') == 'main'
+            and request.get('policy_versions', {}).get('search') in {'@1', '@2'})
+        web_saved = (self.store.get_immutable_payload(request['turn_id'], task_web_evidence.INPUT)
+                     if web_task else None)
         task_steers = getattr(self, 'task_steers', None)
         steering = task_steers is not None and task_steers.pending(proof_request)
-        if decision is not None and not is_outcome_main and not is_style_main and not steering:
+        preferred_draft = decision if not is_outcome_main and not is_style_main and not steering else None
+        needs_web_selection = preferred_draft is not None and web_saved is not None and web_saved[1]['count'] > 0
+        if preferred_draft is not None and not needs_web_selection:
             validate()
-            return decision
+            return preferred_draft
         class Gateway:
             def invoke(self, model_request):
                 validate()
@@ -344,6 +354,16 @@ class ProductTaskPlanner:
                 if continuation is not None and resume_source is None:
                     messages = retry_policy_for(profile_request)({'kind': 'continue_task_messages',
                         'messages': continuation['messages'], 'partial': continuation['partial']})
+                web = web_query = None
+                if web_task:
+                    from ..v2.shared_task_context import task_query
+
+                    app = owner.outcome_freshness.application
+                    web_query, root = task_query(app.state.workspace_domains.query, proof_request)
+                    web = task_web_evidence.prepare(web_query, owner.store, root, execution_control,
+                        continuation=continuation is not None)
+                    if web is not None and web['rows']:
+                        messages = [*messages[:-1], *task_web_evidence.messages(web), messages[-1]]
                 if continuation is None:
                     text = _planner_context_input(request, model_request.input)
                     if text != model_request.input:
@@ -417,6 +437,8 @@ class ProductTaskPlanner:
                             owner.store, logical_input=model_request.input)
                     def validate_call():
                         validate()
+                        if web is not None and web['rows']:
+                            task_web_evidence.validate_current(web_query, proof_request, web)
                         if prepared_input is not None:
                             prepared_input.validate()
                     from ..v2.task_model_inputs import TaskModelInput
@@ -523,6 +545,25 @@ class ProductTaskPlanner:
                     if is_update_main and value.get('type') == 'complete':
                         from ..v2.outcomes import validate_update_evidence
                         validate_update_evidence(owner.outcome_freshness, proof_request, value.get('evidence_refs', []))
+                    if value.get('type') == 'complete':
+                        selected = task_web_evidence.select(web, value.get('evidence_refs', []))
+                        if needs_web_selection and selected:
+                            result = payloads.get(preferred_draft['payload_ref'])
+                            document = owner.drafts.documents.read(result['document_id'])
+                            body = owner.drafts.documents.markdown(result['document_id'], revision=result['document_revision'])
+                            if (document is None or document['project_id'] != request['scope']['project_id']
+                                    or not isinstance(body, str) or not body.strip()):
+                                raise ValueError('task_web_selected_draft_unavailable')
+                            value = {**value, 'summary': body,
+                                'evidence_refs': list(dict.fromkeys((*preferred_draft['evidence_refs'],
+                                    *value.get('evidence_refs', []))))}
+                        if selected:
+                            if is_outcome_main:
+                                # 成果修订维持补丁可逐步核对，网页来源仅在普通新稿中附在正文。
+                                raise ValueError('task_web_citation_requires_new_draft')
+                            annotated = task_web_evidence.append_links(value['summary'], web, selected)
+                            task_web_evidence.record_choice(owner.store, proof_request, execution_control, latest_input, web, selected)
+                            value = {**value, 'summary': annotated}
                     if is_outcome_main:
                         metadata['usage'] = metadata_sink.finish()
                     if task_steers is not None:
@@ -545,4 +586,6 @@ class ProductTaskPlanner:
                 proposal_builder=lambda value,*_: self.builder.build(value)),
             main=SteeredMain() if steering else MainCoordinationPlanner(remote=worker,wait_timeout_ms=30000))
         decision = planner.plan(request,events,capabilities,payloads,execution_control=execution_control)
+        if needs_web_selection and not task_web_evidence.web_refs(decision.get('evidence_refs', [])):
+            return preferred_draft
         return decision

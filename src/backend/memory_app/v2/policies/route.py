@@ -78,7 +78,7 @@ v4.classify_manual_do = True
 
 
 def _data_model_routing(text):
-    from ..intent import route_intent
+    from .intent import route_intent
     return v3.requires_model_routing(text) or route_intent(text, False) == 'do'
 
 

@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from ..model_config import ModelConfigurationError
-from .policies import get, override, version
+from .policies import PINNED_VERSIONS, get, override, version
 from .policies.material_analysis import parse_plan, parse_claims, parse_temporal, parse_synthesis
 from .source_sections import analysis_body_for_item
 
@@ -50,7 +50,7 @@ def _limits(organize, *, binding=_UNFROZEN):
     limits = read(expected_revision=public['revision'])
     if limits is None:
         raise ModelConfigurationError('material_analysis_capacity_unavailable')
-    policy = get('material_analysis', version='@1')
+    policy = get('material_analysis', version=PINNED_VERSIONS['material_analysis']['version'])
     input_limit, output = policy.budget(limits)
     input_limit = organize.reserve_input_limit(input_limit, error_code='material_analysis_budget_insufficient')
     from urllib.parse import urlsplit
@@ -114,7 +114,7 @@ def run_analysis(organize, *, original_title, local_model=False):
         from .material_analysis_fallback import run_fallback
         input_limit, output, workers = _limits(organize, binding=episode['auxiliary_binding'])
         return run_fallback(organize, episode, input_limit=input_limit, output=output, workers=workers)
-    policy = get('material_analysis', version='@1')
+    policy = get('material_analysis', version=PINNED_VERSIONS['material_analysis']['version'])
     # localhost 只描述传输位置，不能据此推断模型容量或强加旧768输出上限。
     input_limit, output, workers = _limits(organize, binding=episode['auxiliary_binding'])
     metadata, stage_keys = [], []
@@ -268,7 +268,7 @@ def _checked_analysis(reader, row, payload):
     frozen_source = reader.read('workspace_organize_inputs', row.object_id)
     if frozen_source is None or frozen_source.payload != {'project_id': row.payload['project_id'], 'source': original}:
         raise ValueError('material_analysis_binding_changed')
-    policy = get('material_analysis', version='@1')
+    policy = get('material_analysis', version=PINNED_VERSIONS['material_analysis']['version'])
     title, output = payload['original_title'], payload['output_limit']
     seen = []
     def read_stage(key, messages):

@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 from core.ai_kernel.product_admission import validate_bundle
 
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 
 
 KIND = 'project-constraints-v1'
@@ -213,7 +213,7 @@ def automatic_bundle(request, admitted):
                 or source['lease'].get('actor_user_id') != scope['owner_user_id']
                 or source['lease'].get('data_namespace') != origin['namespace']):
             raise ValueError('automatic_constraint_origin_invalid')
-    policy, seen = get('constraint_scope', version='@1')(), set()
+    policy, seen = get('constraint_scope', version=PINNED_VERSIONS['constraint_scope']['version'])(), set()
     for row in bundle['items']:
         if (not isinstance(row, dict)
                 or set(row) != {'id', 'revision', 'scope_revision', 'content', 'valid_from', 'valid_until', 'activation'}

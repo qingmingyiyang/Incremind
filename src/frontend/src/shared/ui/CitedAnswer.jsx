@@ -44,13 +44,20 @@ export function CitedAnswer({ answer = '', citations = [], unverifiedSpans, onOp
   function reference(citation, key) {
     const historical = citation.historical === true;
     const stale = citation.stale === true;
-    const label = `引用 ${citation.n} · ${labels[citation.layer]} · ${citation.title}${historical ? ' · 当时' : ''}${stale ? ' · 过时' : ''}`;
-    const mark = <>{citation.bookshelf && <Icon name="book" size={10}/>}{citation.n}{historical && <span className="ui-citation-temporal">当时</span>}{stale && <span className="ui-citation-temporal">过时</span>}</>;
+    const validity = citation.validity_label;
+    const label = `引用 ${citation.n} · ${labels[citation.layer]} · ${citation.title}${historical ? ' · 当时' : ''}${stale ? ' · 过时' : ''}${validity ? ` · ${validity}` : ''}`;
+    const mark = <>
+      {citation.bookshelf && <Icon name="book" size={10}/>}{citation.n}
+      {historical && <span className="ui-citation-temporal">当时</span>}
+      {stale && <span className="ui-citation-temporal">过时</span>}
+      {validity && <span className="ui-citation-temporal" data-user-content> {validity}</span>}
+    </>;
     const external = externalCitationUrl(citation);
+    const className = validity ? 'ui-citation-validity' : undefined;
     if (external) return <sup key={key} className="ui-citation-external"><a href={external} target="_blank" rel="noopener noreferrer" aria-label={label} title={`${external}\n${citation.quote}`}>{mark} <span className="ui-citation-domain">{new URL(external).hostname}</span></a></sup>;
-    if (citationHref && onOpenCitation) return <sup key={key}><a href={citationHref} aria-label={label} title={citation.quote} onClick={event => { event.preventDefault(); onOpenCitation(citation); }}>{mark}</a></sup>;
+    if (citationHref && onOpenCitation) return <sup key={key} className={className}><a href={citationHref} aria-label={label} title={citation.quote} onClick={event => { event.preventDefault(); onOpenCitation(citation); }}>{mark}</a></sup>;
     return onOpenCitation
-      ? <sup key={key}><button type="button" aria-label={label} title={citation.quote} onClick={() => onOpenCitation(citation)}>{mark}</button></sup>
+      ? <sup key={key} className={className}><button type="button" aria-label={label} title={citation.quote} onClick={() => onOpenCitation(citation)}>{mark}</button></sup>
       : <sup key={key} aria-label={label} title={citation.quote}>{mark}</sup>;
   }
   const pattern = markers(), tokens = [];

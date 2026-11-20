@@ -1,6 +1,6 @@
 import { productFetch as fetch, readDeviceCredential, userStorageKey } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 import { readStoredJson, writeStoredJson, removeStoredItem } from '../../shared/lib/browserStorage';
 import { remoteRestriction } from '../../shared/lib/privacyMessages';
 import { readExternalProgressFrame } from './externalProgress';
@@ -13,6 +13,16 @@ const messages = {
   turn_interrupted: '回答已中断 · 重新发送', source_changed_retry: '资料已变化 · 重新发送',
   stream_disconnected: '连接已中断 · 重接回答', answer_generation_failed: '回答未完成 · 重试',
   interrupted: '处理已中断 · 重试',
+  media_asr_credentials_rejected: '转写密钥失效 · 查看设置',
+  media_asr_access_denied: '转写权限不足 · 查看设置',
+  media_asr_credential_unavailable: '密钥不可用 · 查看设置',
+  media_asr_not_configured: '转写未配置 · 查看设置',
+  bilibili_asr_unavailable: '转写不可用 · 查看设置',
+  xiaohongshu_asr_unavailable: '转写不可用 · 查看设置',
+  bilibili_video_unavailable: '音频读取失败 · 重试',
+  xiaohongshu_video_unavailable: '视频读取失败 · 重试',
+  bilibili_video_transcription_failed: '转写失败 · 重试',
+  xiaohongshu_video_transcription_failed: '转写失败 · 重试',
   task_execution_failed: '任务执行失败',
   task_progress_failed: '任务进度未能保存',
   task_outcome_identity_changed: '原成果身份已变化',

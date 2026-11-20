@@ -86,9 +86,9 @@ export function ProjectSwitcher({ projects = [], value, scopeKind = 'personal', 
   }, [open]);
   function close() { setOpen(false); trigger.current?.focus(); }
   return <div className="ui-project-switcher" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-    <button type="button" ref={trigger} title={name} aria-label="切换项目" aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); } }}><span className="ui-project-dot"/><span className="ui-project-name">{name}</span><Icon name="chevron-down"/></button>
+    <button type="button" ref={trigger} title={name} aria-label="切换项目" aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); } }}><span className="ui-project-dot"/><span className="ui-project-name" data-user-content="">{name}</span><Icon name="chevron-down"/></button>
     {open && <div ref={menu} role="listbox" aria-label="项目" id={id} className="ui-project-options" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); close(); } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); const options = [...event.currentTarget.querySelectorAll('[role=option]')]; const index = options.indexOf(document.activeElement); options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus(); } }}>
-      {projects.map(project => <button type="button" role="option" aria-selected={project.id === value && projectScopeKind(project) === scopeKind} key={projectScopeKey(project)} onClick={() => { onChange?.(project.id, project); close(); }}>{projectScopeLabel(project, projects)}</button>)}
+      {projects.map(project => <button type="button" role="option" aria-selected={project.id === value && projectScopeKind(project) === scopeKind} data-user-content="" key={projectScopeKey(project)} onClick={() => { onChange?.(project.id, project); close(); }}>{projectScopeLabel(project, projects)}</button>)}
     </div>}
   </div>;
 }

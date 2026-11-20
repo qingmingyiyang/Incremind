@@ -12,7 +12,7 @@ from core.ai_kernel.agent_dispatch_contracts import (
 from core.ai_kernel.tool_invocation import intent_from_payload
 from core.ai_kernel.model_planner import _validate_decision
 from ..kernel.agent_coordinator import _profile_id_from_ref
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .task_model_inputs import read_task_model_input
 
 
@@ -94,7 +94,7 @@ class TaskSteerRuntime:
         rows = self._adopted(source_request)
         if not rows:
             return messages
-        return get('steer', version='@2').task_messages(messages, [row['payload'] for row in rows], topology=None, amend_allowed=False)
+        return get('steer', version=PINNED_VERSIONS['steer_tasks']['version']).task_messages(messages, [row['payload'] for row in rows], topology=None, amend_allowed=False)
 
     def _topology(self, main):
         store = self.composition.dispatch_store
@@ -143,14 +143,14 @@ class TaskSteerRuntime:
             if any(reference not in by_ref for reference in existing[1]['directive_refs']):
                 raise RecognitionConflict('task_steer_existing_directives_changed')
             rows = tuple(by_ref[reference] for reference in existing[1]['directive_refs'])
-            projected = get('steer', version='@2').task_messages(messages, [row['payload'] for row in rows],
+            projected = get('steer', version=PINNED_VERSIONS['steer_tasks']['version']).task_messages(messages, [row['payload'] for row in rows],
                 topology=existing[1]['topology'], amend_allowed='agent.plan' in found[0].capability_ids)
             return TaskSteerBoundary(projected, (), deepcopy(existing[1]['topology']), (existing[0],), tuple(existing[1]['directive_refs']))
         rows = (*adopted, *queued)
         if len({row['payload']['id'] for row in rows}) != len(rows):
             raise RecognitionConflict('task_steer_input_selection_changed')
         topology = self._topology(found[0])
-        projected = get('steer', version='@2').task_messages(messages, [row['payload'] for row in rows],
+        projected = get('steer', version=PINNED_VERSIONS['steer_tasks']['version']).task_messages(messages, [row['payload'] for row in rows],
             topology=topology, amend_allowed=bool(queued) and 'agent.plan' in found[0].capability_ids)
         return TaskSteerBoundary(projected, tuple(row['payload']['id'] for row in queued), topology,
             tuple(dict.fromkeys(row['input_ref'] for row in adopted)), tuple(row['payload_ref'] for row in rows))
@@ -295,7 +295,7 @@ class TaskSteerRuntime:
             raise RecognitionConflict('task_steer_dispatched_assignment_changed')
         if any(spec['assignment_id'] in bound for spec in proposed):
             raise RecognitionConflict('task_steer_assignment_identity_collision')
-        get('steer', version='@2').validate_assignment_texts(proposed, {key: row['assignment'] for key, row in original.items()}, bound_ids=tuple(bound))
+        get('steer', version=PINNED_VERSIONS['steer_tasks']['version']).validate_assignment_texts(proposed, {key: row['assignment'] for key, row in original.items()}, bound_ids=tuple(bound))
         if any('division' in spec for spec in proposed):
             validate_divisions(proposed, {spec['assignment_id']: spec['assignment_id'] for spec in proposed}, external_ids=tuple(bound))
         replacements = [row['permit_id'] for row in original.values() if not row['bound']]

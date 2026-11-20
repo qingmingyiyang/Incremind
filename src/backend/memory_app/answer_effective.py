@@ -7,7 +7,7 @@ from core.ai_kernel.product_admission import admission_identity, MANIFEST_KIND
 from core.ai_kernel.contracts import (
     validate_model_call_receipt, validate_model_wire_attempt_receipt, validate_model_wire_attempt_dispatch,
 )
-from .v2.policies import get
+from .v2.policies import PINNED_VERSIONS, get
 
 
 def execution_policy(steers):
@@ -42,7 +42,7 @@ def project_answer_messages(store, request, messages):
     if not prompt:
         return result
     block = {'role': 'system', 'content': prompt}
-    prefix = get('constraint_scope', version='@1')().instruction_prefix
+    prefix = get('constraint_scope', version=PINNED_VERSIONS['constraint_scope']['version'])().instruction_prefix
     existing = [row for row in result if row.get('role') == 'system'
         and isinstance(row.get('content'), str) and row['content'].startswith(prefix)]
     if existing:
@@ -547,7 +547,7 @@ def project_answer_output(store, turn_id, logical, output):
 
 
 def aggregate_invocation_metadata(store, turn_id, request_ids, metadata):
-    from .v2.followup import sum_usage
+    from backend.shared.llm.message_metadata import sum_usage
     events = [event for event in store.events_after(turn_id) if event['correlation']['model_request_id'] in request_ids]
     dispatch = [event for event in events if event['type'] == 'model.attempt.dispatched']
     terminals = [event['data']['receipt_ref'] for event in events if event['type'] == 'model.attempt.terminal']
@@ -564,7 +564,7 @@ def aggregate_invocation_metadata(store, turn_id, request_ids, metadata):
 
 
 def native_answer_usage(store, turn_id, *, purpose='primary'):
-    from .v2.followup import sum_usage
+    from backend.shared.llm.message_metadata import sum_usage
     request = store.get_request(turn_id)
     if request is None or request['desired_outcome'] != 'project.answer' or purpose not in {'primary', 'aux'}:
         raise ValueError('answer_usage_native_owner_changed')

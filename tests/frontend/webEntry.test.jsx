@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("@src/features/workbench/Workbench", () => ({ default: () => <div>workbench</div> }));
-vi.mock("@src/features/rebuild/DesktopPet", () => ({ DesktopPet: () => <div>pet</div> }));
+vi.mock("@src/features/companion/DesktopPet", () => ({ DesktopPet: () => <div>pet</div> }));
 vi.mock("@src/features/library/Library", () => ({ default: ({ projectId }) => <div>library:{projectId}</div> }));
 vi.mock("@src/features/settings/SettingsPage", () => ({ default: () => <div>settings</div> }));
 vi.mock("@src/features/companion/CompanionPage", () => ({ CompanionPage: ({ projectId, initialMode }) => <div>companion:{projectId}:{initialMode}</div> }));

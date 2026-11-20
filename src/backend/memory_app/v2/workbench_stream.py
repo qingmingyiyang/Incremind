@@ -2,18 +2,23 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from starlette.responses import FileResponse
 
-from backend.recognition import RecognitionConflict
+from backend.recognition import RecognitionConflict, RecognitionError, WorkScope
 from backend.recognition.external_turn_facts import completed_answer_facts
 from core.ai_kernel.contracts import validate_event_transition
 from ..kernel.answer_continuations import COLLECTION as ANSWER_CONTINUATIONS, PLAN_KIND, PREPARATION_KIND
 from ..kernel.receipt_projection import frozen_answer_request, frozen_task_request
 from ..kernel.route_source_snapshot import native_source_connection
 from ..transaction_records import TransactionRecords
+from ..workspace_contracts import SharedProjectError, _project, _empty_ask_context
 from .turn_frames import (
     FRAMES,
     MAX_SEQUENCE,
@@ -26,6 +31,20 @@ from .turn_frames import (
 )
 from .workbench_transport import read_stream_response
 from .external_progress import progress_frame
+from .do import read_task
+from .insights import insight_view
+from .intent import parse_scope_tag
+from .layers import is_verified
+from .multipart import project_parts
+from .policies import get
+from .projects import DEFAULT_NAME, display_name, project_by_tag
+from .turn_execution import SAFE_ERRORS
+from .workbench_receipts import _ASK_LAYERS, _shared_stopped_ask, has_receipt_sources
+
+
+_ACQUISITION_PLATFORMS = {'official_subtitle': 'bilibili', 'hy_asr': 'bilibili',
+    'deepseek_asr': 'bilibili', 'local_asr': 'bilibili', 'public_html_video_hy_asr': 'xiaohongshu',
+    'public_html_video_deepseek_asr': 'xiaohongshu', 'public_html_video_local_asr': 'xiaohongshu'}
 
 
 def _steer_event(event):
@@ -447,3 +466,499 @@ def read_turn_stream(records, root, identity, project, start, *, view, safe_erro
     return read_stream_response(snapshot, start, project_result=project_result,
         uncommitted_visible=(lambda: visible_request is None or uncommitted_answer_visible(visible_request))
         if uncommitted_answer_visible is not None else None)
+
+
+def scoped(records, collection, identity, project, *, read=None):
+    row = (records.read if read is None else read)(collection, identity)
+    if row is None or row.payload.get("project_id") != project:
+        raise HTTPException(404, "workbench_not_found")
+    return row
+
+
+@dataclass(frozen=True)
+class WorkbenchReadModels:
+    application: Any
+    records: Any
+    workspace: Any
+    models: Any
+    documents: Any
+    service: Any
+    usage_reader: Any
+    running: Any
+    instance: Any
+    shared_remember: Any
+    experimental: Any
+    reminder_view: Any
+    observe_task: Any
+    turn_stream_reader: Any
+    scoped: Any
+    external_research: Any
+    research: Any
+    task_service: Any
+    start_research: Any
+
+    def view_unscoped(self, row, *, read_records=None):
+        (records, reminder_view, workspace, running, instance, documents, application,
+         observe_task, models, usage_reader, service, view) = (
+            self.records, self.reminder_view, self.workspace, self.running, self.instance, self.documents,
+            self.application, self.observe_task, self.models, self.usage_reader, self.service, self.view)
+        payload = row.payload
+        project, scope = payload["project_id"], WorkScope("local-user", payload["project_id"])
+        receipt = payload["receipt"]
+        if payload["intent"] == "remember":
+            memory = dict(receipt["remember"])
+            if memory["item_id"] is None:
+                current = (records if read_records is None else read_records).read('v2_reminders',row.object_id)
+                if (current is not None and current.payload.get('project_id') == project
+                        and current.payload.get('turn_id') == row.object_id):
+                    actual = reminder_view(current)
+                    receipt = {**receipt,'reminder':{key:actual[key] for key in
+                        ('id','at','state','revision','project_id','scene','turn_id')}}
+                elif receipt.get('reminder') is not None:
+                    receipt = {**receipt,'reminder':{**receipt['reminder'],'state':'unverifiable','revision':None}}
+                return {"id": row.object_id, "thread_id": payload["thread_id"], "intent": payload["intent"], "user_text": payload["user_text"], "created_at": payload["created_at"], "receipt": receipt}
+            item = workspace.items.item_for(memory["item_id"], project)
+            memory.pop('acquisition_method', None)
+            method, body = item.payload.get('acquisition_method'), item.payload.get('source_text')
+            if (isinstance(method, str) and method in _ACQUISITION_PLATFORMS
+                    and _ACQUISITION_PLATFORMS[method] == item.payload.get('platform')
+                    and item.payload.get('content_kind') == 'video' and isinstance(body, str) and body.strip()):
+                memory['acquisition_method'] = method
+            status = item.payload.get("status")
+            memory["document_id"] = item.payload.get("document_id")
+            done = 4 if status == "confirmed" else 3 if item.payload.get("draft") else 2 if item.payload.get("source_text") else 1
+            memory["progress"] = {"done": done, "total": 4}
+            memory["title"] = payload.get("favorite_title_prefix", "") + item.payload.get("title", memory["title"])
+            if status == "failed" and not (memory["state"] == "processing" and row.object_id in running):
+                memory.update(state="failed", error=memory.get("error") or "processing_failed")
+            elif memory["state"] == "processing" and payload.get("instance") != instance:
+                memory.update(state="failed", error="interrupted")
+            memory["verified"] = bool(memory["document_id"] and is_verified(records, documents, memory["document_id"]))
+            from .document_filings import filing_view
+            filed = filing_view(records, memory['document_id'], project) if memory['document_id'] else None
+            if (filed is not None and filed['state'] == 'filed'
+                    and filed.get('target_scope_kind') != 'shared'
+                    and not (memory['state'] == 'processing' and row.object_id in running)):
+                auxiliary = records.read('v2_document_filing_aux', filed['filing_document_id'])
+                if auxiliary is not None and auxiliary.payload.get('project_id') == filed['target_project_id']:
+                    extraction_error = memory.get('error') in {
+                        None, 'insight_generation_failed', 'insight_invalid_output', 'insight_private_project'}
+                    # 资料库显式补提炼后，原对话直接读取同一份已完成结果。
+                    if auxiliary.payload['state'] == 'done':
+                        memory['insights'] = list(auxiliary.payload['insights'])
+                    if (filed.get('error') and status == 'confirmed'
+                            and memory['state'] in {'done', 'failed'} and extraction_error):
+                        memory.update(state='failed', error=filed['error'])
+                    elif (auxiliary.payload['state'] == 'done' and status == 'confirmed'
+                            and memory['state'] == 'failed' and extraction_error):
+                        memory.update(state='done', error=None)
+            # 自动归属后的认识从实际目标项目读取。
+            insight_scope = (WorkScope("local-user", filed['target_project_id'])
+                if filed is not None and filed['state'] == 'filed' and filed.get('target_scope_kind') != 'shared' else scope)
+            memory["insights"] = [result for old in memory["insights"]
+                if (result := insight_view(records, insight_scope, old["id"], service=service)) is not None
+                and not (result['kind'] == 'candidate' and result['state'] == 'forgotten')]
+            if memory['document_id']:
+                placement_input = records.read('v2_place_inputs', row.object_id)
+                if placement_input is not None:
+                    document = documents.read(memory['document_id'])
+                    assignment = records.read('v2_scene_assignments_document', memory['document_id'])
+                    memory.update(document_revision=document['revision'],
+                        scene=assignment.payload['scene'] if assignment else None,
+                        assignment_revision=assignment.revision if assignment else 0)
+                hint = records.read('v2_place_hints', memory['document_id'])
+                if (hint is not None and hint.payload.get('source_project_id') == project
+                        and hint.payload['document_revision'] == documents.read(memory['document_id'])['revision']):
+                    assignment = records.read('v2_scene_assignments_document', memory['document_id'])
+                    memory['placement'] = {**hint.payload,
+                        'assignment_revision': assignment.revision if assignment else 0,
+                        'current_scene': assignment.payload['scene'] if assignment else None}
+                if filed is not None:
+                    memory['filing'] = filed
+            receipt = {"remember": memory}
+        elif payload["intent"] == "ask":
+            from ..kernel.receipt_projection import question_receipt, frozen_answer_request
+            from .turn_frames import failed_stream_event
+            receipt = {"ask": question_receipt(workspace.query.answer_turns.root, row.object_id,
+                                               scope.project_id, receipt["ask"],
+                                               records=records if read_records is None else read_records)}
+            frozen = frozen_answer_request(workspace.query.answer_turns.root, row.object_id,
+                project, question=payload['user_text'])
+            failure = (failed_stream_event(workspace.query.answer_turns.root, row.object_id,
+                frozen, safe_errors=SAFE_ERRORS) if frozen is not None else None)
+            runtime = getattr(application.state, 'ai_runtime', None)
+            if failure is not None:
+                receipt = {'ask': {**{key: value for key, value in receipt['ask'].items() if key != 'interruption'},
+                    'answer': None, 'error': failure['code']}}
+            elif (runtime is not None and receipt['ask'].get('interruption') == 'stopped'
+                    and runtime.product_stops.continuing(row.object_id)):
+                receipt = {'ask': {**{key: value for key, value in receipt['ask'].items() if key != 'interruption'},
+                    'answer': None}}
+        elif payload["intent"] == "do":
+            receipt = {"do": read_task(records, scope, documents, observe_task(row), models=models,
+                usage_reader=usage_reader, turn_id=row.object_id, reader=read_records)}
+            freshness = getattr(workspace.query, 'outcome_freshness', None)
+            if freshness is not None and receipt['do'].get('document_id') and not receipt['do'].get('executor'):
+                from .outcomes import conversation_origin
+                if conversation_origin(records, project, receipt['do']['document_id']) is not None:
+                    receipt = {'do': {**receipt['do'], **freshness.row_projection(
+                        project=project, document_id=receipt['do']['document_id'])}}
+        elif payload["intent"] == "inspiration":
+            old = receipt["inspiration"]["insight"]
+            receipt = {"inspiration": {"insight": insight_view(records, scope, old["id"], service=service)}}
+            hint = records.read('v2_place_hints_candidate', old['id'])
+            current = records.read('recognition_candidates', old['id'])
+            if (hint is not None and current is not None
+                    and hint.payload['source_project_id'] == scope.project_id
+                    and hint.payload['candidate_revision'] == current.revision):
+                receipt['inspiration']['placement'] = dict(hint.payload)
+        elif payload["intent"] == "multi":
+            receipt = project_parts(records, payload, view, instance=instance)
+        correction = (records if read_records is None else read_records).read('v2_route_corrections', row.object_id)
+        steers = getattr(application.state, 'product_steers', None)
+        return {"id": row.object_id, "thread_id": payload["thread_id"], "intent": payload["intent"],
+            "user_text": payload["user_text"], "created_at": payload["created_at"], "receipt": receipt,
+            **(steers.projection(row.object_id, project)
+                if steers is not None and payload['intent'] in {'ask', 'do', 'multi'} else {}),
+            **({'route_correction': dict(correction.payload)} if correction is not None else {})}
+
+    def view(self, row, *, read_records=None, task_delivery=None):
+        records, shared_remember, view_unscoped, application, experimental = (
+            self.records, self.shared_remember, self.view_unscoped, self.application, self.experimental)
+        from .turn_logical_scope import TurnLogicalScope
+        with records.begin_read() as transaction:
+            actual = TransactionRecords(transaction)
+            if actual.read('v2_turns', row.object_id) != row:
+                raise RecognitionConflict('turn_logical_scope_changed')
+            binding = shared_remember.read_turn(actual, row) if row.payload['intent'] == 'remember' else None
+            if binding is None:
+                result = view_unscoped(row, read_records=actual)
+                leases = [] if has_receipt_sources(result) else None
+                kind = TurnLogicalScope(application).read(row, reader=actual, shared_leases=leases)
+        if binding is not None:
+            return shared_remember.result(row, binding=binding)['turn']
+        public_ask = row.payload['receipt'].get('ask', {})
+        if kind == 'shared' and public_ask.get('interruption') == 'stopped':
+            observed = result['receipt']['ask']
+            stopped = _shared_stopped_ask(observed, partial=public_ask['partial'])
+            runtime = getattr(application.state, 'ai_runtime', None)
+            if observed.get('error') or runtime is not None and runtime.product_stops.continuing(row.object_id):
+                stopped.pop('interruption')
+                if observed.get('error'):
+                    stopped['error'] = observed['error']
+            result['receipt'] = {'ask': stopped}
+        elif kind == 'shared' and row.payload['intent'] == 'ask':
+            # 用量可以从原生记录投影，正文只取已提交的本人回执。
+            observed = result['receipt']['ask']
+            result['receipt'] = {'ask': {**{key: value for key, value in observed.items() if key != 'partial'},
+                'answer': public_ask['answer'] if observed.get('answer') is not None else None,
+                **({'partial': public_ask['partial']} if 'partial' in public_ask else {})}}
+        turn = {**result, 'scope_kind': kind}
+        if leases is None:
+            return turn
+        delivery = task_delivery or experimental.receipt_delivery(row.payload['project_id'])
+        delivery.bind(turn, kind, leases)
+        return turn if task_delivery is not None else delivery.turns([turn])[0]
+
+    def stream_scope_for_turn(self, turn, frozen):
+        application, records = self.application, self.records
+        from .turn_logical_scope import TurnLogicalScope
+        logical = TurnLogicalScope(application)
+        if frozen is not None:
+            return logical.request(frozen)
+        with records.begin_read() as transaction:
+            reader = TransactionRecords(transaction)
+            row = reader.read('v2_turns', turn['id'])
+            if row is None or any(row.payload[key] != turn[key] for key in ('thread_id', 'intent', 'user_text')):
+                raise RecognitionConflict('turn_logical_scope_changed')
+            return logical.read(row, reader=reader)
+
+    def uncommitted_answer_visible(self, request):
+        stream_scope_for_turn, application = self.stream_scope_for_turn, self.application
+        try:
+            if stream_scope_for_turn(None, request) != 'shared':
+                return True
+            runtime = getattr(application.state, 'ai_runtime', None)
+            stops = getattr(runtime, 'product_stops', None)
+            factory = getattr(application.state, 'shared_query_factory', None)
+            if (stops is None or factory is None or getattr(application.state, 'ai_turn_store', None) is None
+                    or stops.cancellation_requested(request['turn_id'])):
+                return False
+            factory.dispatch(application, request)
+        except (RecognitionConflict, SharedProjectError):
+            return False
+        return True
+
+    def shared_answer_delivery_visible(self, turn):
+        application, uncommitted_answer_visible = self.application, self.uncommitted_answer_visible
+        store = getattr(application.state, 'ai_turn_store', None)
+        request = store.get_request(turn['id']) if store is not None and turn is not None else None
+        return (request is not None and request['desired_outcome'] == 'project.answer'
+            and uncommitted_answer_visible(request))
+
+    def stream_answer_part(self, turn, frozen=None):
+        records, application, documents = self.records, self.application, self.documents
+        from ..kernel.route_source_snapshot import native_source_snapshot
+        from ..workbench_identity_binding import KIND, capture_identity
+
+        snapshot = native_source_snapshot(records, turn['id'])
+        request, bundle = snapshot['request'], snapshot['admission']
+        items = [] if bundle is None else [item.payload for item in bundle.items if item.kind == KIND]
+        if request is None or frozen is not None and request != frozen or len(items) > 1:
+            raise ValueError('invalid_stream_answer_part')
+        if not items or items[0].get('parent') is None:
+            if turn.get('parent_turn_id') is not None:
+                raise ValueError('invalid_stream_answer_part')
+            return None
+        binding = items[0]
+        parent_id, project = binding['parent']['id'], request['scope']['project_id']
+        if 'parent_turn_id' in turn and turn['parent_turn_id'] != parent_id:
+            raise ValueError('invalid_stream_answer_part')
+        current = capture_identity(application, records, documents, project=project, scene=binding['scene'],
+            thread_id=turn['thread_id'], turn_id=turn['id'], parent_turn_id=parent_id)
+        parent = records.read('v2_turns', parent_id)
+        revision = binding['parent']['revision']
+        if (parent is None or parent.revision != current['parent']['revision']
+                or type(revision) is not int or not 1 <= revision <= parent.revision):
+            raise ValueError('invalid_stream_answer_part')
+        current['parent']['revision'] = revision
+        parts = parent.payload['receipt']['parts']
+        if not isinstance(parts, list) or len(parts) != len(current['part_turn_ids']):
+            raise ValueError('invalid_stream_answer_part')
+        part = parts[current['part']]
+        public_text = parse_scope_tag(part['span'])[2]
+        instruction = part.get('instruction') or public_text
+        if (binding != {**current, 'turn_id': turn['id']}
+                or part['intent'] != 'ask' or part['index'] != current['part']
+                or part.get('turn_id') not in {None, turn['id']} or part.get('project_id') not in {None, project}
+                or not isinstance(instruction, str) or request['input']['text'] != instruction.strip()):
+            raise ValueError('invalid_stream_answer_part')
+        return request, public_text
+
+    def public_task_stream(self, identity, project, start, *, accepted=None):
+        experimental, _read_turn_stream, records, workspace, stream_scope_for_turn, stream_answer_part, uncommitted_answer_visible, view = (
+            self.experimental, self.turn_stream_reader, self.records, self.workspace, self.stream_scope_for_turn,
+            self.stream_answer_part, self.uncommitted_answer_visible, self.view)
+        delivery = experimental.receipt_delivery(project)
+
+        def stream_view(row, *, read_records=None):
+            return view(row, read_records=read_records, task_delivery=delivery)
+
+        return _read_turn_stream(records, workspace.query.answer_turns.root, identity, project, start,
+            view=stream_view, safe_errors=SAFE_ERRORS, scope_for_turn=stream_scope_for_turn,
+            accepted=accepted, project_result=delivery.result, answer_part=stream_answer_part,
+            uncommitted_answer_visible=uncommitted_answer_visible)
+
+    def project_for_tag(self, tag, *, rows=None):
+        records, = (self.records,)
+        projects = {row.object_id: display_name(row.object_id, row.payload["name"])
+                    for row in (records.list("v2_projects") if rows is None else rows)}
+        projects.setdefault("inbox", "收件箱")
+        projects.setdefault("me", "我")
+        projects.setdefault("default", DEFAULT_NAME)
+        if tag in projects:
+            return tag
+        if (legacy := project_by_tag(projects, tag)) is not None:
+            return legacy
+        matches = [identity for identity, name in projects.items() if name == tag]
+        if len(matches) > 1:
+            raise HTTPException(409, "ambiguous_project_tag")
+        if matches:
+            return matches[0]
+        raise HTTPException(404, "project_tag_not_found")
+
+    def image_attachments(self, item_id, project_id):
+        workspace, records = self.workspace, self.records
+        from .image_read import uploaded_images, group_entries
+        project_id = _project(project_id)
+        row = workspace.items.item_for(item_id, project_id)
+        if row.payload.get('input_kind') != 'image':
+            raise HTTPException(404, 'original_not_found')
+        try:
+            images = uploaded_images(records, workspace.intake.runtime_root, project_id,
+                [{'type': 'original_item', 'id': item_id, 'revision': row.revision, 'project_id': project_id}])
+            names = group_entries(records, row.payload)
+        except RecognitionError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return project_id, images, names
+
+    def list_images(self, item_id: str, project_id: str = 'default'):
+        image_attachments, records, documents, workspace = (
+            self.image_attachments, self.records, self.documents, self.workspace)
+        from urllib.parse import urlencode
+        from .image_read import image_inference_for_document
+        project_id, images, names = image_attachments(item_id, project_id)
+        query = urlencode({'project_id': project_id})
+        result = {'images': [{'ordinal': image['ordinal'], 'name': entry['name'],
+            'url': f'/api/v2/workbench/items/{item_id}/images/{image["ordinal"]}?{query}'}
+            for image, entry in zip(images, names)]}
+        inference = image_inference_for_document(records, documents, workspace.items.item_for(item_id, project_id))
+        if inference is not None:
+            result['image_read'] = inference
+        return result
+
+    def download_image(self, item_id: str, ordinal: int, project_id: str = 'default'):
+        image_attachments, = (self.image_attachments,)
+        _, images, names = image_attachments(item_id, project_id)
+        if not 1 <= ordinal <= len(images):
+            raise HTTPException(404, 'original_not_found')
+        return FileResponse(images[ordinal - 1]['identity']['path'], filename=names[ordinal - 1]['name'])
+
+    def threads(self, project_id: str = "default", scope_kind: str | None = None):
+        records, application = self.records, self.application
+        from .turn_logical_scope import TurnLogicalScope, logical_scope
+        if scope_kind is not None:
+            try:
+                logical_scope(scope_kind)
+            except ValueError:
+                raise HTTPException(400, 'invalid_scope_kind') from None
+        project = _project(project_id)
+        rows = records.list_matching("v2_threads", project_id=project)
+        if scope_kind is not None:
+            scopes = TurnLogicalScope(application)
+            turns = records.list_matching('v2_turns', project_id=project)
+            selected = {row.payload['thread_id'] for row in turns if scopes.read(row) == scope_kind}
+            occupied = {row.payload['thread_id'] for row in turns}
+            rows = tuple(row for row in rows if row.object_id in selected
+                or scope_kind == 'personal' and row.object_id not in occupied)
+        return {"items": [{"id": row.object_id, "title": row.payload["title"], "updated_at": row.payload["updated_at"]}
+            for row in sorted(rows, key=lambda row: row.payload["updated_at"], reverse=True)
+            if not row.payload.get('parent_turn_id')]}
+
+    async def turn_stream(self, turn_id: str, request: Request, project_id: str = 'default', after: str | None = None):
+        public_task_stream, = (self.public_task_stream,)
+        from .turn_frames import MAX_SEQUENCE
+        project, identity = _project(project_id), _project(turn_id)
+        def cursor(value):
+            if not isinstance(value, str) or len(value) > 16 or not re.fullmatch(r'0|[1-9][0-9]*', value):
+                raise HTTPException(400, 'invalid_stream_cursor')
+            result = int(value)
+            if result > MAX_SEQUENCE:
+                raise HTTPException(400, 'invalid_stream_cursor')
+            return result
+        header = request.headers.get('last-event-id')
+        start = cursor(after) if after is not None else cursor(header) if header is not None else 0
+        if header is not None and cursor(header) != start:
+            raise HTTPException(400, 'invalid_stream_cursor')
+        return public_task_stream(identity, project, start)
+
+    async def thread(self, thread_id: str, project_id: str = "default", scope_kind: str | None = None):
+        (application, scoped, records, external_research, instance, research, task_service,
+         start_research, experimental, workspace, stream_answer_part, uncommitted_answer_visible, view) = (
+            self.application, self.scoped, self.records, self.external_research, self.instance, self.research,
+            self.task_service, self.start_research, self.experimental, self.workspace, self.stream_answer_part,
+            self.uncommitted_answer_visible, self.view)
+        from backend.security.user_context import USER_ACCESS
+        from .turn_logical_scope import TurnLogicalScope, logical_scope
+        scopes = TurnLogicalScope(application)
+        if scope_kind is not None:
+            try:
+                logical_scope(scope_kind)
+            except ValueError:
+                raise HTTPException(400, 'invalid_scope_kind') from None
+        project = _project(project_id)
+        scoped("v2_threads", _project(thread_id), project)
+        rows = records.list_matching("v2_turns", project_id=project, thread_id=thread_id)
+        if scope_kind is not None:
+            rows = tuple(row for row in rows if scopes.read(row) == scope_kind)
+        shared_progress = None
+        for row in rows:
+            if row.payload["intent"] == "do":
+                if row.payload["receipt"]["do"].get("executor"):
+                    await external_research.advance(row.object_id, observe_only=row.payload.get("instance") != instance)
+                    continue
+                if row.payload.get('instance') != instance:
+                    # 重启后只读原任务，保留未知执行且不重新派发。
+                    continue
+                if (row.payload["receipt"]["do"].get("kernel_turn_id")
+                        and not row.payload["receipt"]["do"].get("task_id")
+                        and row.payload["receipt"]["do"].get("state") not in {"done", "partial", "failed", "interrupted", "stopped", "cancelled"}):
+                    if scope_kind == 'shared' or scope_kind is None and scopes.read(row) == 'shared':
+                        if shared_progress is None:
+                            access = USER_ACCESS.get()
+                            factory = getattr(application.state, 'shared_query_factory', None)
+                            shared_progress = False
+                            if access is not None and access.target_user_id == scopes.owner_user_id and factory is not None:
+                                try:
+                                    with factory.registry.records.begin_read() as central:
+                                        factory.registry.authorize(central, access.caller, project)
+                                    shared_progress = True
+                                except SharedProjectError as error:
+                                    if error.status not in {403, 404}:
+                                        raise
+                        if not shared_progress:
+                            await research.advance(row.object_id, observe_stop_only=True)
+                            continue
+                    await task_service(row.object_id).advance(row.object_id)
+                    if records.read("v2_turns", row.object_id).payload["receipt"]["do"].get("state") not in {"done", "partial", "failed", "interrupted", "stopped", "cancelled"}:
+                        start_research(row.object_id)
+        rows = records.list_matching("v2_turns", project_id=project, thread_id=thread_id)
+        if scope_kind is not None:
+            rows = tuple(row for row in rows if scopes.read(row) == scope_kind)
+        aggregated = {identity for row in rows if row.payload.get('intent') == 'multi'
+                      for identity in row.payload['part_turn_ids']}
+        task_delivery = experimental.receipt_delivery(project)
+        turns = [view(row, task_delivery=task_delivery) for row in rows if row.object_id not in aggregated]
+        from ..kernel.receipt_projection import frozen_answer_request
+        from .turn_frames import FRAMES, STREAMS, failed_stream_event, frame_text
+        saved = {row.object_id for row in rows}
+        partial_frames = {row.object_id: row for row in
+            records.list_matching(FRAMES, project_id=project, thread_id=thread_id)}
+        unpublished = [*partial_frames.values(), *(row for row in
+            records.list_matching(STREAMS, project_id=project, thread_id=thread_id)
+            if row.object_id not in partial_frames)]
+        for frame in unpublished:
+            if frame.object_id in saved:
+                continue
+            turn = frame.payload.get('turn', {})
+            if (turn.get('id') != frame.object_id or turn.get('thread_id') != thread_id
+                    or turn.get('intent') != 'ask' or not isinstance(turn.get('created_at'), str)):
+                continue
+            frozen = frozen_answer_request(workspace.query.answer_turns.root, frame.object_id, project,
+                question=turn.get('user_text'))
+            if frame.object_id in aggregated:
+                try:
+                    request, public_text = stream_answer_part(turn, frozen)
+                    if frozen is None:
+                        frozen = frozen_answer_request(workspace.query.answer_turns.root, frame.object_id, project,
+                            question=request['input']['text'])
+                    if request != frozen or turn['user_text'] not in {public_text, request['input']['text']}:
+                        continue
+                except (ValueError, KeyError, TypeError, AttributeError, OSError):
+                    continue
+                turn = {**turn, 'user_text': public_text}
+            if frozen is None:
+                continue
+            has_frames = frame.object_id in partial_frames
+            if not has_frames and frame.payload.get('binding') != {
+                    'kernel_turn_id': frame.object_id, 'request': frozen}:
+                continue
+            failure = failed_stream_event(workspace.query.answer_turns.root, frame.object_id,
+                frozen, safe_errors=SAFE_ERRORS)
+            # 只有真实失败终态可从无正文的已受理流恢复历史，活动流仍沿原交付通道。
+            if not has_frames and failure is None:
+                continue
+            frame_scope = scopes.request(frozen)
+            if scope_kind is not None and frame_scope != scope_kind:
+                continue
+            frame_visible = frame_scope != 'shared' or uncommitted_answer_visible(frozen)
+            if not frame_visible and failure is None:
+                continue
+            try:
+                recipe = get('retry', version=(frozen.get('policy_versions') or {}).get('retry', '@1'))
+                raw = frame_text(frame.payload) if has_frames and frame_visible else ''
+                if raw is None:
+                    continue
+                partial = recipe({'kind': 'partial_output', 'text': raw})
+            except (ValueError, KeyError, TypeError):
+                continue
+            ask = {'answer': None, **partial, 'citations': [], 'no_match': False,
+                'layers': dict.fromkeys((*_ASK_LAYERS.values(), 'persona'), 0),
+                'trace': [], 'egress_receipt_id': None, 'model_usage': {}, 'model_cost': None,
+                'excluded_sources': [], 'context': _empty_ask_context()}
+            if failure is not None:
+                ask = {key: value for key, value in ask.items() if key != 'interruption'}
+                ask['error'] = failure['code']
+            turns.append({**turn, 'scope_kind': frame_scope, 'receipt': {'ask': ask}})
+        return {'id': thread_id, 'scope_kind': scope_kind,
+            'turns': sorted(task_delivery.turns(turns), key=lambda turn: turn['created_at'])}

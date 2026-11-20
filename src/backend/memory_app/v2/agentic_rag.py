@@ -358,6 +358,78 @@ def _catalog(rows, limit):
             for row in rows[:limit]]
 
 
+def _local_search_policy(plan):
+    selected = plan['policy_versions'].get('search')
+    policy = get('search', version=selected) if selected else None
+    return policy if callable(getattr(policy, 'local_answer', None)) else None
+
+
+def _local_search_rows(plan, observed):
+    policy = _local_search_policy(plan)
+    if policy is None:
+        return
+    from core.search_and_recall.evidence_windows import query_terms
+    from .ladder import _DETAIL
+
+    question = plan['_rag']['task_text']
+    time_scope = plan.get('time_scope')
+    if time_scope and time_scope['mode'] != 'current':
+        # 历史问法的时间已绑定在候选，词覆盖只比较该范围内要回答的内容。
+        question = time_scope.get('query') or question
+    options = {'reference': plan.get('rank_reference'), 'time_scope': time_scope,
+        'detail': any(word in question for word in _DETAIL), 'terms_for': query_terms,
+        'ladder': get('ladder', version=plan['policy_versions']['ladder'])}
+    # 当前选择已见。辅助决策的其他窗口必须也能进入最终回答的原容量。
+    scope = {key: options[key] for key in ('reference', 'time_scope')}
+    seen = {candidate_id(row): row for row in observed}
+    def eligible(rows):
+        return policy.local_evidence(question, [row for row in rows
+            if (frozen := seen.get(candidate_id(row))) is not None
+            and frozen['windows'] == row['windows']], **scope)
+    observed = eligible(_candidates(plan))
+    selected_rows = eligible(_merge_observed(plan['chosen']))
+    # 独立窗足以作答时，其他同轮窗超出容量也不会令它失去效力。
+    alternatives = (selected_rows, observed, *([row] for row in observed))
+    for rows in alternatives:
+        if len(rows) <= 8 and policy.local_answer(question, rows, **options):
+            yield publication_candidates(rows)
+
+
+def _local_search_evidence(query, plan, *, turn_id, round_number):
+    if _local_search_policy(plan) is None:
+        return False
+    active = ACTIVE_ANSWER.get()
+    if active is None:
+        raise RecognitionConflict('rag_turn_unavailable')
+    prepared = active[1].get_immutable_payload(turn_id, f'answer-gap-input-rag-decision-{round_number}-v1')
+    if prepared is None:
+        raise RecognitionConflict('rag_proof_changed')
+    observed = decode(prepared[1]['material_proof']['selection']['candidates'])
+    return any(query.select_rag_answer(dict(plan), rows) for rows in _local_search_rows(plan, observed))
+
+
+def _memory_lookup(plan, decision, question, *, web_available):
+    if decision['action'] != 'search':
+        return None
+    if decision['source'] == 'memory':
+        return decision['query'], decision['depth']
+    if (decision['source'] == 'web' and web_available and _local_search_policy(plan) is not None
+            and not any(step['result'].get('lookup_query', '').strip().casefold() == question.strip().casefold()
+                        and step['result'].get('local_layers_checked') for step in plan['_rag']['steps'])):
+        return question, 'original'
+    return None
+
+
+def _remember_memory_rows(plan, pool, seeds, rows):
+    for row in rows:
+        identity = candidate_id(row)
+        seeds.discard(identity)
+        old = pool.get(identity)
+        if old is not None and old['entry']['revision'] != row['entry']['revision']:
+            raise RecognitionConflict('rag_material_changed')
+        _remember_observed(plan, pool, row)
+
+
 def _skill_context(query, plan):
     project = query.records.read('v2_projects', plan['project_id'])
     summary = str(project.payload.get('name', '')) if project is not None else ''
@@ -498,24 +570,34 @@ async def investigate(query, project, question, plan, *, turn_id, scene=None, hi
         if number == limits['decisions']:
             stop = 'decision_budget'
             break
-        key = (action, decision['source'], decision['query'].strip().casefold(), decision['depth'], tuple(decision['ids']))
-        if key in seen:
-            stop = 'repeated_tool'
-            break
-        seen.add(key)
         previous = ({candidate_id(row) for row in _candidates(plan)} | {row['id'] for row in plan['_rag']['skills']}
                     | {'depth:' + depth for depth in plan['_rag']['depths']})
         result = {'status': 'completed', 'items': []}
         try:
             _checkpoint()
-            if action == 'search' and decision['source'] == 'memory':
+            web_search = action == 'search' and decision['source'] == 'web'
+            local_first_policy = _local_search_policy(plan)
+            tools = validate_agentic_search_tools(query, project, parent=turn_id, number=number) if web_search and local_first_policy else None
+            sufficient = bool(tools and tools['available'] and _local_search_evidence(
+                query, plan, turn_id=turn_id, round_number=number))
+            lookup = _memory_lookup(plan, decision, question, web_available=bool(tools and tools['available'] and not sufficient))
+            local_first = web_search and lookup is not None
+            source, lookup_text, lookup_depth = ('local_lookup_first', *lookup) if local_first else (
+                decision['source'], decision['query'], decision['depth'])
+            key = (action, source, lookup_text.strip().casefold(), lookup_depth, tuple(decision['ids']))
+            if key in seen:
+                stop = 'repeated_tool'
+                break
+            seen.add(key)
+            if lookup is not None:
+                lookup_query, lookup_depth = lookup
                 public = query.models.public()
                 for purpose in ('embedding', 'rerank'):
                     config = public.get(purpose, {})
                     address = str(config.get('base_url') or '')
                     if config.get('enabled') and address and urlsplit(address).hostname not in {'127.0.0.1', 'localhost', '::1'}:
                         validate_derived_query(query, plan, purpose)
-                if initial_memory is not None and decision['query'] == question:
+                if initial_memory is not None and lookup_query == question:
                     if initial_complete is None:
                         initial_complete = await settled_call(query.collect_initial_remainder,
                             project, question, initial_memory, scene=scene)
@@ -526,17 +608,17 @@ async def investigate(query, project, question, plan, *, turn_id, scene=None, hi
                     collected = initial_complete
                     initial_route['reused_queries'] += 1
                 else:
-                    collected = await settled_call(query.collect_candidates, project, decision['query'], scene=scene)
+                    collected = await settled_call(query.collect_candidates, project, lookup_query, scene=scene)
                 policy = _policy(plan)
-                depth = policy(None, decision['depth'], plan['_rag']['depths'], operation='agentic_depth')
+                depth = policy(None, lookup_depth, plan['_rag']['depths'], operation='agentic_depth')
                 drilldown = getattr(policy, 'empty_layer_drilldown', False)
                 candidates = [row for row in collected['candidates']
                     if row['kind'] in {'recognition', 'document', 'source'} and not row.get('inspiration')]
-                if not drilldown:
+                if not drilldown and not local_first:
                     layers = {'summary': {'L3', 'L2'}, 'body': {'L1'}, 'original': {'L0'}}[depth]
                     candidates = [row for row in candidates if row['layer'] in layers]
                     candidates = sorted(candidates, key=lambda row: -row.get('score', 0))[:limits['results']]
-                if depth != 'summary' or drilldown:
+                if not local_first and (depth != 'summary' or drilldown):
                     # A probe observation is not yet a model-selected navigation anchor.
                     upper = [row for row in pool.values() if row['layer'] in {'L3', 'L2'}
                              and candidate_id(row) not in initial_seed_ids]
@@ -553,34 +635,35 @@ async def investigate(query, project, question, plan, *, turn_id, scene=None, hi
                                     [node['id'] for node in row['snapshot']['nodes'] if node['type'] == 'experience']))
                         candidates = [row for row in candidates
                             if row['layer'] in {'L3', 'L2'} or row['entry']['id'] in allowed]
-                depths = (policy(None, decision['depth'], plan['_rag']['depths'],
+                depths = (('summary', 'body', 'original') if local_first else
+                    policy(None, lookup_depth, plan['_rag']['depths'],
                     {row['layer'] for row in candidates}, operation='agentic_search_depths')
                     if drilldown else (depth,))
                 depth = depths[-1]
                 layers = {'summary': {'L3', 'L2'}, 'body': {'L1'}, 'original': {'L0'}}[depth]
-                rows = [row for row in candidates if row['layer'] in layers]
+                rows = candidates if local_first else [row for row in candidates if row['layer'] in layers]
                 pack = plan.get('_situation_pack')
                 if pack:
                     packed = {item['id'] for item in pack['rows']}
                     rows = [row for row in rows if row['kind'] != 'recognition' or row['id'] not in packed]
-                rows = sorted(rows, key=lambda row: -row.get('score', 0))[:limits['results']]
+                rows = sorted(rows, key=lambda row: -row.get('score', 0))
+                memory_rows = rows if local_first else rows[:limits['results']]
                 plan['_rag']['depths'].extend(depths)
                 result['actual_depth'] = depth
-                for row in rows:
-                    initial_seed_ids.discard(candidate_id(row))
-                    old = pool.get(candidate_id(row))
-                    if old is not None and old['entry']['revision'] != row['entry']['revision']:
-                        raise RecognitionConflict('rag_material_changed')
-                    _remember_observed(plan, pool, row)
-                plan['_rag']['observed'] = list(pool.values())
-                plan['_rag']['catalog'] = _catalog(rows, limits['results'])
-                # 搜索即给真实窗口，下一轮模型读得到本轮事实；read还可单独选目录阅读。
-                combined = fuse_candidates([plan['chosen'], rows])
+                if not local_first:
+                    _remember_memory_rows(plan, pool, initial_seed_ids, memory_rows)
+                # 全层候选交给正式容量与阶梯选择，辅助决策只看既定数量的窗口。
+                combined = fuse_candidates([memory_rows, plan['chosen']] if local_first else [plan['chosen'], memory_rows])
                 next_plan = query.prepare_ask(project, plan['question'], scene=scene,
                     retrieval_question=question, history=plan.get('history', ''),
                     situation=plan.get('_situation_query'),
                     part_context=plan.get('part_context'),
                     collected={**collected, 'candidates': combined, '_rerank_state': plan.get('_rerank_state', {})})
+                observed_rows = (next_plan['chosen'] or memory_rows[:limits['results']]) if local_first else memory_rows
+                if local_first:
+                    _remember_memory_rows(plan, pool, initial_seed_ids, observed_rows)
+                plan['_rag']['observed'] = list(pool.values())
+                plan['_rag']['catalog'] = _catalog(observed_rows, limits['results'])
                 for name in ('_rag', 'history_guard', 'search_guard', 'search', 'bookshelf_guard'):
                     if name in plan:
                         next_plan[name] = plan[name]
@@ -588,19 +671,26 @@ async def investigate(query, project, question, plan, *, turn_id, scene=None, hi
                 if plan.get('search_guard'):
                     from .search import rebind_agentic_search
                     rebind_agentic_search(query, plan, plan['search_guard'].frozen_binding)
-                result['items'] = _catalog(rows, limits['results'])
+                result['items'] = plan['_rag']['catalog']
+                if local_first:
+                    result.update(reason='local_lookup_first', source='memory', lookup_query=lookup_query,
+                                  local_layers_checked=True)
             elif action == 'search' and decision['source'] == 'skill':
                 result['items'] = RagSkills.for_query(query).search(project, decision['query'], limits['results'],
                                                                           **_skill_context(query, plan))
                 plan['_rag']['catalog'] = result['items']
-            elif action == 'search' and decision['source'] == 'web':
-                tools = validate_agentic_search_tools(query, project, parent=turn_id, number=number)
-                if tools['available']:
+            elif web_search:
+                if tools is None:
+                    tools = validate_agentic_search_tools(query, project, parent=turn_id, number=number)
+                if not tools['available']:
+                    result.update(status='unavailable', reason='search_not_configured_or_enabled')
+                elif sufficient:
+                    result.update(status='unavailable', reason='local_evidence_sufficient')
+                else:
                     validate_derived_query(query, plan, 'search')
                     result['items'] = await agentic_search(query, plan, decision['query'], parent=turn_id, number=number)
-                else:
-                    result.update(status='unavailable', reason='search_not_configured_or_enabled')
-                plan['_rag']['catalog'] = result['items']
+                if result.get('reason') != 'local_evidence_sufficient':
+                    plan['_rag']['catalog'] = result['items']
             elif action == 'read':
                 catalog_ids = {row['id'] for row in plan['_rag']['catalog']}
                 if not set(decision['ids']) <= catalog_ids:
@@ -636,7 +726,7 @@ async def investigate(query, project, question, plan, *, turn_id, scene=None, hi
             break
         current = ({candidate_id(row) for row in _candidates(plan)} | {row['id'] for row in plan['_rag']['skills']}
                    | {'depth:' + depth for depth in plan['_rag']['depths']})
-        no_progress = no_progress + 1 if current == previous else 0
+        no_progress = no_progress + 1 if current == previous and not local_first else 0
         plan['_rag']['steps'].append({'round': number, 'decision': decision, 'result': result})
         if no_progress >= limits['no_progress']:
             stop = 'no_new_material'

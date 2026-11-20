@@ -7,6 +7,8 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic, sleep
 
 import pytest
 from fastapi.testclient import TestClient
@@ -242,6 +244,81 @@ def test_completed_empty_ask_retains_real_terminal_and_refuses_intervention(inst
     assert refused.status_code == 409 and refused.json()['detail'] == 'turn_finished'
     assert not application.state.ai_turn_store.workbench_steers(identity)
     assert not any(event['type'].startswith('model.') for event in application.state.ai_turn_store.events_after(identity))
+
+
+def test_committed_stream_keeps_read_scope_before_public_turn_is_available(installed):
+    application, client, project = installed
+    records = application.state.recognition_records
+    response = client.post('/api/v2/workbench/turns', json={'project_id': project, 'intent': 'ask',
+        'text': '这个独立空项目有哪些可以回答的资料？'}, headers={'Idempotency-Key': 'stream-read-scope'})
+    assert response.status_code == 200, response.json()
+    identity = response.json()['turn']['id']
+    native = application.state.ai_turn_store
+    original = native.get_immutable_payload(identity, 'product-answer-result-v2')
+    row = records.read('v2_turns', identity)
+    assert records.read('v2_turn_streams', identity) is not None
+    # 保留真实执行和持久帧，只移去测试公共投影以重现完成后的读取窗口。
+    with records.begin() as tx:
+        tx.delete('v2_turns', identity, expected_revision=row.revision)
+        tx.commit()
+    path = '/api/v2/workbench/turns/' + identity + '/steer'
+    state = client.get(path, params={'project_id': project})
+    assert state.status_code == 200
+    assert state.json() == {'steers': [], 'steer_target': None, 'steer_remaining': 5}
+    assert client.get(path, params={'project_id': 'default'}).status_code == 404
+    assert client.post(path, headers={'Idempotency-Key': 'stream-does-not-authorize'},
+        json={'project_id': project, 'text': '补充'}).status_code == 404
+    stream = records.read('v2_turn_streams', identity)
+    damaged = deepcopy(stream.payload)
+    damaged['binding']['request']['scope']['project_id'] = 'default'
+    with records.begin() as tx:
+        changed = tx.put('v2_turn_streams', identity, damaged, expected_revision=stream.revision)
+        tx.commit()
+    assert client.get(path, params={'project_id': project}).status_code == 404
+    with records.begin() as tx:
+        tx.put('v2_turn_streams', identity, stream.payload, expected_revision=changed.revision)
+        tx.commit()
+    assert client.get(path, params={'project_id': project}).status_code == 200
+    other = client.post('/api/v2/workbench/turns', json={'project_id': 'default', 'intent': 'ask',
+        'text': '这个隔离项目有哪些匹配资料？'}, headers={'Idempotency-Key': 'stream-other-project'})
+    assert other.status_code == 200, other.json()
+    from backend.memory_app.workbench_identity_binding import KIND
+    from fastapi import HTTPException
+    proof = native.get_immutable_payload(other.json()['turn']['id'], KIND)[1]
+    service = application.state.product_steers
+    with pytest.raises(HTTPException) as conflict:
+        service._scope(identity, project, service._actor(),
+            [{'payload': proof, 'public_project_id': proof['project_id']}], [], allow_stream=True)
+    assert conflict.value.status_code == 404
+    assert native.get_immutable_payload(identity, 'product-answer-result-v2') == original
+    assert not native.workbench_steers(identity)
+
+
+def test_normal_http_ask_exposes_readable_stream_before_public_projection(installed):
+    application, client, project = installed
+    records = application.state.recognition_records
+    previous = {row.object_id for row in records.list('v2_turn_streams')}
+    observed = None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, '/api/v2/workbench/turns',
+            json={'project_id': project, 'intent': 'ask', 'text': '当前隔离项目有哪些可回答的资料？'},
+            headers={'Idempotency-Key': 'normal-stream-read'})
+        deadline = monotonic() + 20
+        while monotonic() < deadline:
+            stream = next((row for row in records.list('v2_turn_streams') if row.object_id not in previous), None)
+            if stream is not None and records.read('v2_turns', stream.object_id) is None:
+                observed = stream.object_id
+                state = client.get('/api/v2/workbench/turns/' + observed + '/steer', params={'project_id': project})
+                assert state.status_code == 200
+                assert state.json()['steer_remaining'] == 5
+                break
+            if pending.done():
+                break
+            sleep(.01)
+        result = pending.result(timeout=30)
+    assert result.status_code == 200, result.json()
+    assert observed == result.json()['turn']['id']
+    assert result.json()['turn']['receipt']['ask']['no_match'] is True
 
 
 def test_document_material_uses_real_retained_roots_and_rejects_unconsumed_native_owner(installed):

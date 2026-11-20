@@ -48,36 +48,19 @@ def test_legacy_bilibili_download_effects_have_one_guarded_route_owner() -> None
     } <= guarded
 
 
-def test_frontend_hands_entry_has_one_client_and_legacy_clients_are_selection_gated() -> None:
+def test_retired_frontend_bilibili_entries_have_no_product_clients() -> None:
     frontend = ROOT / "src/frontend/src"
-    hands_endpoint = "/api/rebuild/media-ingress/bilibili/resolve"
-    legacy_endpoint = "/api/rebuild/video-links/bilibili/"
-    hands_owners = []
-    legacy_owners = []
+    retired_endpoints = (
+        "/api/rebuild/media-ingress/bilibili/resolve",
+        "/api/rebuild/video-links/bilibili/",
+    )
+    references = []
     for path in (*frontend.rglob("*.js"), *frontend.rglob("*.jsx")):
         source = path.read_text(encoding="utf-8")
-        if hands_endpoint in source:
-            hands_owners.append(path.relative_to(ROOT))
-        if legacy_endpoint in source:
-            legacy_owners.append(path.relative_to(ROOT))
-
-    assert hands_owners == [
-        Path("src/frontend/src/features/rebuild/bilibiliMediaIngressApi.js")
-    ]
-    assert set(legacy_owners) == {
-        Path("src/frontend/src/features/rebuild/libraryOverviewApi.js"),
-        Path("src/frontend/src/features/rebuild/workbenchIntakeApi.js"),
-    }
-    for relative in (
-        "src/frontend/src/features/rebuild/RebuildHomeSmoke.jsx",
-        "src/frontend/src/features/rebuild/RebuildVideoWorkflowDisplay.jsx",
-    ):
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        assert "prepareBilibiliMediaIngress" in source or "prepareVideoIngress" in source
-        assert "approveBilibiliMediaIngress" in source or "approveVideoIngress" in source
-    application = (ROOT / "src/frontend/src/App.jsx").read_text(encoding="utf-8")
-    assert "prepareMediaIngress={prepareMediaIngress}" in application
-    assert "approveMediaIngress={approveMediaIngress}" in application
+        for endpoint in retired_endpoints:
+            if endpoint in source:
+                references.append((path.relative_to(ROOT), endpoint))
+    assert references == []
 
 
 def test_generic_auto_intake_uses_shared_target_selector_inside_legacy_fence() -> None:

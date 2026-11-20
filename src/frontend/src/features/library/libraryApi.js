@@ -1,11 +1,11 @@
 import { productFetch as fetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
 import { recognitionApi } from '../../shared/api/recognitionApi';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 
 async function request(path, options = {}, expectNoContent = false, binary = false) {
-  const { preserveFailureCode = false, ...transportOptions } = options;
-  const response = await fetch(libraryBackendUrl(`/api/v2/library/${path}`), { cache: 'no-store', ...transportOptions });
+  const { preserveFailureCode = false, root = '/api/v2/library', ...transportOptions } = options;
+  const response = await fetch(libraryBackendUrl(`${root}/${path}`), { cache: 'no-store', ...transportOptions });
   if (expectNoContent && response.status === 204) return;
   if (binary && response.ok) return response.blob();
   const value = await readResponseJson(response);
@@ -28,14 +28,43 @@ async function skillRequest(project, suffix = '', options = {}, binary = false) 
   const value = await readResponseJson(response);
   if (!response.ok) {
     const error = new Error(response.status === 409 ? '内容已变化 · 重新读取' : response.status === 403 ? '外发已关闭 · 可手写' : '操作未完成 · 重试');
-    error.status = response.status; throw error;
+    error.status = response.status;
+    if (typeof value?.detail === 'string') error.code = value.detail;
+    throw error;
   }
   return value;
 }
 const skillMutation = (project, suffix, body, method = 'POST', binary = false) => skillRequest(project, suffix, {
   method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 }, binary);
+
+export function publicationCommands(publications) {
+  if (!Array.isArray(publications)) throw new Error('skill_export_unavailable');
+  const commands = new Map();
+  for (const publication of publications) {
+    const identity = publication?.export_id, revision = publication?.expected_revision;
+    if (typeof identity !== 'string' || !identity) throw new Error('skill_export_unavailable');
+    if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('skill_revision_unavailable');
+    if (commands.has(identity) && commands.get(identity) !== revision) throw new Error('skill_revision_conflict');
+    commands.set(identity, revision);
+  }
+  return [...commands].map(([export_id, expected_revision]) => ({ export_id, expected_revision }));
+}
+
 export const libraryApi = {
+  skillImports: signal => request('skill-imports', { root: '/api/v2', signal }),
+  importSkills: body => request('skill-imports', { root: '/api/v2', method: 'POST', body, preserveFailureCode: true }),
+  adoptSkill: (id, revision, publication) => request(`skill-imports/${encodeURIComponent(id)}/adoption`, {
+    root: '/api/v2', method: 'POST', headers: { 'Content-Type': 'application/json' }, preserveFailureCode: true,
+    body: JSON.stringify({ expected_revision: revision, ...(publication ? {
+      export_id: publication.export_id, expected_export_revision: publication.expected_revision,
+    } : {}) }),
+  }),
+  publishImportedSkill: (project, id, revision, target) => skillMutation(project,
+    `/${encodeURIComponent(id)}/publication`, { expected_revision: revision, target }, 'PUT'),
+  weeklySummary: (project, { scene, q = '', signal } = {}) => request(`summary?${new URLSearchParams({
+    ...(project == null ? {} : { project_id: project }), ...(scene ? { scene } : {}), q,
+  })}`, { root: '/api/v2/weekly', signal }),
   automaticInspirations: (project, id, { signal } = {}) => request(`inspirations/automatic/${encodeURIComponent(id)}?${new URLSearchParams({ project_id: project })}`, { signal }),
   readAutomaticInspirations: (project, id, revision, { signal } = {}) => request(`inspirations/automatic/${encodeURIComponent(id)}/read`, {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
@@ -68,6 +97,11 @@ export const libraryApi = {
   skillExportMethods: (project, { scene, signal } = {}) => skillRequest(project, `/methods${scene ? `?${new URLSearchParams({ scene })}` : ''}`, { signal }),
   skillExport: (project, id, { signal } = {}) => skillRequest(project, `/${encodeURIComponent(id)}`, { signal }),
   createSkillExport: (project, body) => skillMutation(project, '', body),
+  publishSkillMethod: (project, source, scene) => skillMutation(project, '', {
+    sources: [{ id: source.id, revision: source.revision }], publish: true, ...(scene ? { scene } : {}),
+  }),
+  updateSkillPublication: (project, id, revision) => skillMutation(project, `/${encodeURIComponent(id)}/publication`, { expected_revision: revision }, 'PUT'),
+  revokeSkillPublication: (project, id, revision) => skillMutation(project, `/${encodeURIComponent(id)}/publication`, { expected_revision: revision }, 'DELETE'),
   generateSkillExport: (project, body) => skillMutation(project, '/generate', body),
   saveSkillExport: (project, id, revision, document) => skillMutation(project, `/${encodeURIComponent(id)}`, { expected_revision: revision, document }, 'PATCH'),
   reviewSkillExport: (project, id, revision) => skillMutation(project, `/${encodeURIComponent(id)}/review`, { expected_revision: revision }),

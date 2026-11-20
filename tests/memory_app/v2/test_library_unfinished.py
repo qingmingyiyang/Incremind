@@ -4,37 +4,26 @@ from pathlib import Path
 from shutil import copyfile
 
 from fastapi.testclient import TestClient
-from fastapi import FastAPI
 
 
 def build_app(root):
+    root = Path(root).resolve()
     os.environ['CHRIPTMAS_APP_ROOT'] = str(root)
     (root / 'config').mkdir(exist_ok=True)
     copyfile(Path(__file__).resolve().parents[3] / 'config/settings.toml.example', root / 'config/settings.toml')
-    from backend.memory_app.model_config import ModelConfiguration
-    from backend.memory_app.source_egress import recognition_service
-    from backend.memory_app.workspace import install_workspace_routes
-    from backend.memory_app.v2.workbench import install_workbench_routes
-    from backend.memory_app.v2.library import install_library_routes
+    from backend.memory_app.app import create_app
     from backend.memory_app.v2.privacy import is_private_project, set_private_project
-    from core.storage_provider import SQLiteStructuredRecordStore
-    from core.document_engine import SQLiteDocumentRepository
-    app = FastAPI()
-    records = SQLiteStructuredRecordStore(root / 'records.sqlite3')
-    documents = SQLiteDocumentRepository(records)
-    models = ModelConfiguration(records, root)
-    service = recognition_service(records)
-    workspace = install_workspace_routes(app, runtime_root=root, records=records, models=models,
-        documents=documents, service=service)
-    install_workbench_routes(app, records=records, models=models, documents=documents,
-        service=service, workspace=workspace)
-    install_library_routes(app, records=records, service=service, documents=documents, workspace=workspace, models=models)
-    app.state.recognition_records = records
-    app.state.workspace_domains = workspace
+    app = create_app(runtime_root=root)
+    records = app.state.recognition_records
     if not is_private_project(records, 'alpha'):
         set_private_project(records, 'alpha', True, 0)
     if records.read('workspace_items', 'unfinished-original') is None:
         seed_original(records)
+    from backend.memory_app.v2.projects import _register_projects
+    # 使用原件所属项目登记旧样例，与真实项目目录读取相同。
+    with records.begin() as tx:
+        _register_projects(tx)
+        tx.commit()
     return app
 
 

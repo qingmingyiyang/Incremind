@@ -21,5 +21,5 @@ export function CitationBody({ text, coordinateSpace, citation, projectId, sourc
     end = window.end;
   }
   parts.push(points.slice(end).join(''));
-  return <>{!valid && citation.quote && <blockquote className="workbench-citation-quote">{citation.quote}</blockquote>}<div className="ui-source-text">{parts}</div></>;
+  return <>{!valid && citation.quote && <blockquote className="workbench-citation-quote" data-user-content="">{citation.quote}</blockquote>}<div className="ui-source-text">{parts}</div></>;
 }

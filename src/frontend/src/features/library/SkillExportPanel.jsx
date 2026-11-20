@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { saveBlob } from '../../shared/lib/saveBlob';
+import { clientCapabilities } from '../../shared/lib/clientCapabilities';
 import { FocusPanel, Row, Icon } from '../../shared/ui';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
 import { libraryApi } from './libraryApi';
@@ -16,7 +18,7 @@ export function SkillExportPanel({ projectId, scene = null, sourceId = null, exp
   const [folder, setFolder] = useState({ available: false }), [directory, setDirectory] = useState(''), [confirmFolder, setConfirmFolder] = useState(false), [folderPath, setFolderPath] = useState('');
   const [busy, setBusy] = useState(false), [retry, setRetry] = useState(0);
   const [sourcesUpdated, setSourcesUpdated] = useState(false);
-  const pending = useRef(null), urls = useRef(new Map()), savedId = useRef(exportId), generation = useRef(null);
+  const pending = useRef(null), savedId = useRef(exportId), generation = useRef(null);
   const documentEdits = useRef(0);
   const updateButton = useRef(null), updateFocus = useRef(null);
   function adopt(value, preserveDocument = false) {
@@ -49,7 +51,6 @@ export function SkillExportPanel({ projectId, scene = null, sourceId = null, exp
       }).catch(() => { if (gate.isCurrent(token)) { setError('读取未完成 · 重试'); setLoaded(false); } });
     return () => { controller.abort(); };
   }, [projectId, scene, sourceId, exportId, retry]);
-  useEffect(() => () => { for (const [href, timer] of urls.current) { clearTimeout(timer); URL.revokeObjectURL(href); } urls.current.clear(); }, []);
   useEffect(() => {
     if (busy) return;
     const restore = updateFocus.current;
@@ -61,7 +62,7 @@ export function SkillExportPanel({ projectId, scene = null, sourceId = null, exp
       && (!active || active === globalThis.document.body || !active.isConnected)) button.focus();
   }, [busy, scope]);
   const body = document;
-  const complete = sources.length > 0 && [body.name, body.description, body.trigger].every(value => value.trim())
+  const complete = draft?.document_origin !== 'import' && sources.length > 0 && [body.name, body.description, body.trigger].every(value => value.trim())
     && body.validation.length > 0 && body.validation.every(rule => rule.trim()) && body.steps.length > 0 && body.steps.every(step => step.text.trim() && step.sources.length > 0);
   const readOnly = busy || blocked;
   function change(next) { documentEdits.current += 1; setDocument(next); setDirty(true); }
@@ -125,10 +126,9 @@ export function SkillExportPanel({ projectId, scene = null, sourceId = null, exp
   function download() { return run(async token => {
     const blob = await libraryApi.downloadSkillExport(projectId, draft.id, draft.revision);
     if (!gate.isCurrent(token)) return;
-    const href = URL.createObjectURL(blob), link = globalThis.document.createElement('a');
-    link.href = href; link.download = `${draft.document.name}.zip`; link.rel = 'noreferrer';
-    globalThis.document.body.appendChild(link); link.click(); link.remove();
-    const timer = setTimeout(() => { URL.revokeObjectURL(href); urls.current.delete(href); }, 1000); urls.current.set(href, timer);
+    await saveBlob(blob, `${draft.document.name}.zip`, { android: clientCapabilities().shell !== null,
+      isCurrent: () => gate.isCurrent(token) });
+    if (!gate.isCurrent(token)) return;
     // 下载已经完成后只重读修订，不重发写入。
     setBlocked(true);
     const latest = await libraryApi.skillExport(projectId, draft.id);
@@ -145,6 +145,9 @@ export function SkillExportPanel({ projectId, scene = null, sourceId = null, exp
     if (gate.isCurrent(token)) { setFolder(catalog.local_folder || { available: false }); setConfirmFolder(false); setBlocked(false); }
   }); }
   const exportable = !readOnly && draft?.reviewed && !dirty && !draft.needs_update;
+  if (loaded && draft?.document_origin === 'import') return <FocusPanel className="library-focus" title="导入技能" onClose={onClose}>
+    <pre className="library-summary-text" aria-label="技能原文" data-user-content="">{draft.document.content}</pre>
+  </FocusPanel>;
   return <FocusPanel className="library-focus" title="skill 草稿" onClose={onClose}>
     {error && <p className="library-error" role="alert">{error} <button type="button" disabled={busy} onClick={() => setRetry(old => old + 1)}>重新读取</button></p>}
     {!loaded && !error && <span role="status">读取中</span>}

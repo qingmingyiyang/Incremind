@@ -5,7 +5,7 @@ from .external_process import ProcessInputChannel
 
 
 class HarnessProtocol:
-    def __init__(self, *, session_id, task, cwd, model='deepseek-v4-flash', max_tokens=8192, secret_values=()):
+    def __init__(self, *, session_id, task, cwd, model='deepseek-flash', max_tokens=8192, secret_values=()):
         self.secret_values = tuple(secret_values)
         self.session_id, self.task, self.model = session_id, task, model
         self.channel = ProcessInputChannel()

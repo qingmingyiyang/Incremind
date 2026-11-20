@@ -21,7 +21,7 @@ def test_developer_studio_owns_the_single_editable_model_route_surface() -> None
 
 def test_shared_panel_reads_and_updates_registry_without_legacy_writes() -> None:
     panel = _read("src/frontend/src/features/rebuild/ModelRouteAuthorityPanel.jsx")
-    api = _read("src/frontend/src/features/rebuild/rebuildSettingsApi.js")
+    api = _read('src/frontend/src/features/settings/rebuildSettingsApi.js')
     assert 'MODEL_ROUTES_ENDPOINT = "/api/model-routes"' in api
     assert 'MODEL_ROUTE_RUNTIME_ENDPOINT = "/api/model-route-runtime"' in api
     assert "listModelRoutes" in panel and "loadModelRouteRuntime" in panel and "updateModelRoute" in panel
@@ -80,7 +80,7 @@ def test_provider_credentials_use_only_the_desktop_capture_boundary() -> None:
         "src/frontend/src/features/rebuild/ModelStudioSection.jsx"
     ]
 
-    api = _read("src/frontend/src/features/rebuild/rebuildSettingsApi.js")
+    api = _read('src/frontend/src/features/settings/rebuildSettingsApi.js')
     assert "export function saveProviderSecret" not in api
     provider_test = api[api.index("export function testProvider") : api.index("export function listProviderModels")]
     assert "api_key" not in provider_test

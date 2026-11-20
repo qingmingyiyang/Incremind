@@ -22,34 +22,58 @@ function readDraft(key, projectId) {
   } catch { return undefined; }
 }
 
+function persistedDraft(value, projectId) {
+  const text = textDraft(value, projectId);
+  return text?.text || text?.selection || text?.scopeTag ? text : undefined;
+}
+
+function sameFiles(left, right) {
+  const previous = left?.files || [], current = right?.files || [];
+  return previous.length === current.length && previous.every((file, index) => file === current[index]);
+}
+
 export function useWorkbenchDraft(projectId, userEpoch = 0, scopeKind = 'personal') {
   const space = userStorageKey(DRAFT_KEY);
   const key = `${space}:${scopeKind === 'personal' ? '' : `${encodeURIComponent(scopeKind)}:`}${encodeURIComponent(projectId)}`;
   const epoch = useRef(userEpoch);
   epoch.current = userEpoch;
-  const session = useMemo(() => ({ last: readDraft(key, projectId) }), [key, projectId, userEpoch]);
+  const memory = useRef({ space, userEpoch, drafts: new Map() });
+  if (memory.current.space !== space || memory.current.userEpoch !== userEpoch) {
+    memory.current = { space, userEpoch, drafts: new Map() };
+  }
+  const drafts = memory.current.drafts;
+  const session = useMemo(() => {
+    const saved = readDraft(key, projectId), cached = drafts.get(key);
+    const last = JSON.stringify(persistedDraft(cached, projectId)) === JSON.stringify(persistedDraft(saved, projectId)) ? cached : saved;
+    drafts.set(key, last);
+    return { last };
+  }, [key, projectId, userEpoch, drafts]);
   const activeSession = useRef(session);
   activeSession.current = session;
-  const [stored, setStored] = useState(() => ({ key, value: readDraft(key, projectId) }));
+  const [stored, setStored] = useState(() => ({ session, value: session.last }));
   let current = stored;
-  if (stored.key !== key) {
-    current = { key, value: readDraft(key, projectId) };
+  if (stored.session !== session) {
+    current = { session, value: session.last };
     setStored(current);
   }
   const saveDraft = useCallback(value => {
     // 空间切换后忽略旧页面回调，项目间跳转仍结算原项目已接受的输入。
     if (epoch.current !== userEpoch || userStorageKey(DRAFT_KEY) !== space) return;
-    // 离开的输入框只能结算自己保存的文字，后续页面的新编辑优先。
+    // 离开的输入框只结算自己保存的草稿，后续页面的新编辑优先。
     if (activeSession.current !== session
-      && JSON.stringify(readDraft(key, projectId)) !== JSON.stringify(session.last)) return;
-    let next = textDraft(value, projectId);
-    if (!next?.text && !next?.selection && !next?.scopeTag) next = undefined;
+      && (JSON.stringify(persistedDraft(readDraft(key, projectId), projectId)) !== JSON.stringify(persistedDraft(session.last, projectId))
+        || !sameFiles(drafts.get(key), session.last))) return;
+    const normalized = textDraft(value, projectId), files = value?.files || [];
+    const text = persistedDraft(value, projectId);
+    // 附件只属于当前 AppRouter 实例，浏览器持久化仍只写文字与动作。
+    const next = normalized && (text || files.length) ? { ...normalized, files: [...files] } : undefined;
     try {
-      if (next) globalThis.localStorage?.setItem(key, JSON.stringify(next));
+      if (text) globalThis.localStorage?.setItem(key, JSON.stringify(text));
       else globalThis.localStorage?.removeItem(key);
     } catch { /* 浏览器存储不可用时，当前输入框继续保留文字。 */ }
+    drafts.set(key, next);
     session.last = next;
-    setStored(previous => previous.key === key ? { key, value: next } : previous);
-  }, [key, projectId, space, userEpoch, session]);
+    setStored(previous => previous.session === session ? { session, value: next } : previous);
+  }, [key, projectId, space, userEpoch, session, drafts]);
   return { draft: current.value, saveDraft, draftKey: `${key}:${userEpoch}` };
 }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { createEditableDocumentDelivery, loadEditableDocumentDeliveryArtifact } from '../../features/rebuild/libraryOverviewApi';
+import { createEditableDocumentDelivery, loadEditableDocumentDeliveryArtifact } from '../../features/library/libraryOverviewApi';
 import { productFetch, userStorageKey } from '../api/deviceTransport';
+import { clientCapabilities } from '../lib/clientCapabilities';
+import { ANDROID_DOWNLOAD_LIMIT_MESSAGE, saveBlob } from '../lib/saveBlob';
 import { useRequestScope } from '../lib/useRequestScope';
 import { Icon } from './Icon';
 import './DocumentDeliveryAction.css';
@@ -38,16 +40,16 @@ export function DocumentDeliveryAction({ projectId, documentId, revision, needsS
         || !delivery.delivery_id || !delivery.artifacts?.some(artifact => artifact.format === format)) throw new Error('document_delivery_invalid');
       const artifact = await loadEditableDocumentDeliveryArtifact({ projectId, deliveryId: delivery.delivery_id, format, fetchImpl });
       if (!current()) return;
-      const href = URL.createObjectURL(artifact.blob), link = document.createElement('a');
-      link.href = href; link.download = artifact.fileName; link.rel = 'noreferrer';
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(href), 1000);
+      await saveBlob(artifact.blob, artifact.fileName, { android: clientCapabilities().shell !== null,
+        isCurrent: current, signal: abort.signal });
+      if (!current()) return;
       close();
     } catch (failure) {
       if (!current() || failure.name === 'AbortError') return;
-      setError('导出未完成 · 重试');
+      setError(failure.message === ANDROID_DOWNLOAD_LIMIT_MESSAGE ? failure.message : '导出未完成 · 重试');
     } finally { if (gate.isCurrent(token)) { setBusy(false); controller.current = null; } }
   }
+  if (!clientCapabilities().download) return null;
   return <div className="ui-document-delivery" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
     onKeyDown={event => { if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(); } }}>
     <button ref={entry} type="button" aria-label="导出文稿" title="导出文稿" aria-expanded={open} onClick={() => setOpen(value => !value)}><Icon name="down" size={16}/></button>

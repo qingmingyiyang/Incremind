@@ -4,6 +4,8 @@ Run from the repository root:
 
     .\.venv\Scripts\python.exe tools\structure_audit.py
     .\.venv\Scripts\python.exe tools\structure_audit.py --check
+    .\.venv\Scripts\python.exe tools\structure_audit.py --budget
+    .\.venv\Scripts\python.exe tools\structure_audit.py --lower-budget
 
 The default output is ``work/structure-audit-20261017``.  The audit never
 imports the application, starts a server or touches ``runtime`` data.
@@ -17,6 +19,7 @@ import json
 import re
 import sys
 from collections import Counter
+from configparser import ConfigParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +40,16 @@ FRONTEND_LEGACY = re.compile(r'["\'`](/api/(?:rebuild|workspace|recognition|ai)[
 CODE_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx"}
 LARGE_BYTES = 50 * 1024
 LARGE_LINES = 1000
+
+# 阶段 K 结构预算：ratchet 类度量只允许下降，doc_bytes 类是固定上限（记录会持续追加）。
+BUDGET_LEGACY_API = re.compile(r"/api/(?:rebuild|recognition|workspace/v1)(?![A-Za-z0-9_-])[^\"'`\s$]*")
+BUDGET_COMPANION_PREFIX = "/api/rebuild/companion"
+BUDGET_PINNED_POLICY = re.compile(
+    r"\bget\(\s*['\"][a-z][a-z0-9_]*['\"]\s*,\s*version\s*=\s*['\"]@?\d+['\"]"
+)
+BUDGET_OVERSIZED_LINES = 1500
+BUDGET_DOCS = ("AGENTS.md", "COMPONENTS.md", "notes/task.md", "notes/plan.md")
+DOC_PREFIX = "doc_bytes:"
 
 
 def _display(path: Path) -> str:
@@ -233,6 +246,94 @@ def _counts(rows: list[dict[str, object]], key: str) -> dict[str, int]:
     return dict(sorted(Counter(row[key] for row in rows).items()))
 
 
+def _code_files(root: Path):
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix not in CODE_SUFFIXES:
+            continue
+        if "node_modules" in path.parts or "dist" in path.parts:
+            continue
+        yield path
+
+
+def count_tier_exceptions(path: Path) -> int:
+    config = ConfigParser(interpolation=None)
+    with path.open(encoding="utf-8") as stream:
+        config.read_file(stream)
+    count = 0
+    for tier in ("core", "support"):
+        section = config[f"importlinter:contract:{tier}_must_not_import_experiments"]
+        count += sum(bool(line.strip()) for line in section.get("ignore_imports", "").splitlines())
+    return count
+
+
+def measure_structure() -> dict[str, int]:
+    """Numbers that stage K may only lower, plus fixed caps for the must-read documents."""
+    legacy_refs = 0
+    legacy_files = 0
+    for path in _code_files(SRC / "frontend" / "src"):
+        if ".test." in path.name:
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        # 伙伴页沿用 /api/rebuild/companion/* 是已确认的例外，不计入旧调用
+        hits = [hit for hit in BUDGET_LEGACY_API.findall(text) if not hit.startswith(BUDGET_COMPANION_PREFIX)]
+        if hits:
+            legacy_files += 1
+            legacy_refs += len(hits)
+    rebuild = SRC / "frontend" / "src" / "features" / "rebuild"
+    oversized = sum(
+        1
+        for path in _code_files(SRC)
+        if ".test." not in path.name
+        and path.read_text(encoding="utf-8", errors="replace").count("\n") + 1 > BUDGET_OVERSIZED_LINES
+    )
+    pinned = sum(
+        len(BUDGET_PINNED_POLICY.findall(path.read_text(encoding="utf-8", errors="replace")))
+        for path in _python_files(SRC / "backend")
+        if "policies" not in path.parts
+    )
+    metrics = {
+        "legacy_routes": sum(1 for row in scan_routes() if row["group"] == "backend.api"),
+        "frontend_legacy_refs": legacy_refs,
+        "frontend_legacy_files": legacy_files,
+        "rebuild_feature_files": sum(1 for path in rebuild.rglob("*") if path.is_file()),
+        "files_over_1500_lines": oversized,
+        "v2_top_level_modules": len(list((SRC / "backend" / "memory_app" / "v2").glob("*.py"))),
+        "literal_policy_pins": pinned,
+        "tier_exceptions": count_tier_exceptions(ROOT / ".importlinter"),
+    }
+    for name in BUDGET_DOCS:
+        document = ROOT / name
+        metrics[DOC_PREFIX + name] = document.stat().st_size if document.is_file() else 0
+    return metrics
+
+
+def budget_path() -> Path:
+    return ROOT / "tools" / "structure_budget.json"
+
+
+def compare_budget(measured: dict[str, int], limits: dict[str, int]) -> dict[str, object]:
+    return {
+        "missing": sorted(set(measured) - set(limits)),
+        "stale": sorted(set(limits) - set(measured)),
+        "exceeded": {
+            name: {"measured": measured[name], "limit": limits[name]}
+            for name in sorted(measured)
+            if name in limits and measured[name] > limits[name]
+        },
+    }
+
+
+def lowered_limits(measured: dict[str, int], limits: dict[str, int]) -> dict[str, int]:
+    """Lower ratchet limits to what is measured now; never raise one, never touch document caps."""
+    result = dict(limits)
+    for name, value in measured.items():
+        if name not in result:
+            result[name] = value
+        elif not name.startswith(DOC_PREFIX) and value < result[name]:
+            result[name] = value
+    return dict(sorted(result.items()))
+
+
 def build_report(output: Path, routes, reverse, large, drift) -> str:
     route_counts = _counts(routes, "group")
     reverse_files = _counts(reverse, "file")
@@ -286,7 +387,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--check", action="store_true", help="print a summary without writing files")
+    parser.add_argument("--budget", action="store_true", help="compare stage K metrics with tools/structure_budget.json")
+    parser.add_argument(
+        "--lower-budget",
+        action="store_true",
+        help="write lowered ratchet limits to tools/structure_budget.json; never raises a limit",
+    )
     args = parser.parse_args()
+
+    if args.budget or args.lower_budget:
+        measured = measure_structure()
+        stored = json.loads(budget_path().read_text(encoding="utf-8"))
+        if args.lower_budget:
+            stored["limits"] = lowered_limits(measured, stored["limits"])
+            budget_path().write_text(json.dumps(stored, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        result = compare_budget(measured, stored["limits"])
+        print(json.dumps({"measured": measured, **result}, ensure_ascii=False, indent=2))
+        return 1 if result["exceeded"] or result["missing"] or result["stale"] else 0
 
     routes = scan_routes()
     reverse = scan_reverse_imports()

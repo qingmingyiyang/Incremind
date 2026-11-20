@@ -19,7 +19,7 @@ from backend.security.secrets import InMemorySecretStore
 from core.storage_provider import SQLiteStructuredRecordStore
 from tests.memory_app.test_fast_generation import choose
 from tests.memory_app.v2.test_fast_aux_calls import fast_env, MemoryOutput
-from tests.memory_app.v2.test_image_read import upload_fixture
+from tests.memory_app.v2.test_image_read import upload_fixture, vision_http_observer
 
 
 class TransientFailure(RuntimeError):
@@ -151,30 +151,56 @@ def test_image_read_uses_frozen_retry_and_actual_remaining_budget_with_completed
 
 
 @pytest.mark.parametrize('changed', ['source', 'configuration', 'permission', 'mode', 'file'])
-def test_image_retry_rechecks_real_frozen_original_configuration_and_consent(vision, changed):
-    env = vision
-    calls = []
-    def provider(**request):
-        calls.append(request)
-        if changed == 'source':
-            set_private_project(env.records, 'alpha', True, 0)
-        elif changed == 'configuration':
-            env.models.update('vision', {'model': 'changed', 'expected_revision': 1})
-        elif changed == 'permission':
-            env.models.update('vision', {'allow_remote': False, 'expected_revision': 1})
-        elif changed == 'mode':
-            env.models.update_vision_mode(mode='local', expected_revision=1)
-        else:
-            (env.root / 'workspace/image-1-0.png').write_bytes(b'synthetic changed original')
-        raise TransientFailure('synthetic transient')
-    env.models._completion_fn = provider
-    with pytest.raises(ValueError):
-        read_images(env.records, env.models, **env.arguments)
-    identity = env.records.list('v2_memory_turn_keys')[0].object_id
-    store = MemoryTurn.store_for(env.records)
-    assert len(calls) == 1
-    assert [row['status'] for row in attempts(store, identity)] == ['failed_transport']
-    assert store.get_immutable_payload(identity, 'memory-generation-output-v1') is None
+def test_image_retry_rechecks_real_frozen_original_configuration_and_consent(tmp_path, vision_http_observer, changed):
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
+    from httpx import Client
+
+    address, received, observer = vision_http_observer
+    records = SQLiteStructuredRecordStore(tmp_path / '.rebuild-data/structured-records.sqlite3')
+    models = ModelConfiguration(records, tmp_path, InMemorySecretStore(),
+        model_http_client_factory=partial(Client, trust_env=False))
+    models.update('vision', {'base_url': address, 'model': 'vision-sample',
+        'api_key': 'synthetic-only', 'allow_remote': True, 'expected_revision': 0})
+    models.update_vision_mode(mode='remote', expected_revision=0)
+    messages = [{'role': 'user', 'content': upload_fixture(records, tmp_path, 'image-1')}]
+    arguments = dict(project='alpha', key='vision-retry',
+        materials=[{'type': 'original_item', 'id': 'image-1', 'revision': 1, 'project_id': 'alpha'}],
+        validate=lambda: None,
+        freeze_request=lambda kind, **values: freeze_image_request(kind, messages=messages, **values),
+        validate_request=validate_image_request, remote_allowed=egress_allowed, messages=messages,
+        load_messages=lambda request: frozen_image_messages(records, models, request))
+    observer.release.clear()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(read_images, records, models, **arguments)
+            try:
+                observed = observer.arrived.wait(30)
+                if not observed and future.done():
+                    future.result()
+                assert observed, 'image_wire_not_observed'
+                if changed == 'source':
+                    set_private_project(records, 'alpha', True, 0)
+                elif changed == 'configuration':
+                    models.update('vision', {'model': 'changed', 'expected_revision': 1})
+                elif changed == 'permission':
+                    models.update('vision', {'allow_remote': False, 'expected_revision': 1})
+                elif changed == 'mode':
+                    models.update_vision_mode(mode='local', expected_revision=1)
+                else:
+                    (tmp_path / 'workspace/image-1-1.png').write_bytes(b'synthetic changed original')
+            finally:
+                observer.release.set()
+            with pytest.raises(ValueError):
+                future.result(timeout=30)
+        identity = records.list('v2_memory_turn_keys')[0].object_id
+        store = MemoryTurn.store_for(records)
+        assert received == ['/v1/chat/completions']
+        assert [row['status'] for row in attempts(store, identity)] == ['failed_transport']
+        assert store.get_immutable_payload(identity, 'memory-generation-output-v1') is None
+    finally:
+        observer.release.set()
+        models.close()
 
 
 def test_default_none_keeps_original_direct_vision_single_wire_and_sixty_second_timeout(vision):

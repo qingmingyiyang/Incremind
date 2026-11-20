@@ -38,7 +38,7 @@ class Organization:
         return [{'role': '研究员', 'state': 'done' if self.state == 'completed' else 'running'}]
 
 def install(client, org, workflow=None):
-    from backend.memory_app.v2.workbench import install_workbench_routes
+    from backend.memory_app.v2 import install_workbench_routes
     app = client.app
     from core.ai_kernel import SQLiteAITurnStore
     from backend.memory_app.original_sources import source_store

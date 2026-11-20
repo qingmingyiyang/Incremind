@@ -68,7 +68,8 @@ class ProviderRegistry:
 
     @staticmethod
     def validate_connection(values):
-        from backend.memory_app.model_config import _validate_generation_egress
+        from backend.shared.llm.base_url import validate_generation_egress
+
         if (not isinstance(values, dict) or set(values) != {'name', 'base_url', 'models'}
                 or not isinstance(values['name'], str) or not 1 <= len(values['name'].strip()) <= 80
                 or not isinstance(values['base_url'], str) or len(values['base_url']) > 2048
@@ -78,7 +79,7 @@ class ProviderRegistry:
         models = list(dict.fromkeys(model.strip() for model in values['models']))
         base = values['base_url'].strip()
         try:
-            _validate_generation_egress({'provider': 'openai', 'base_url': base,
+            validate_generation_egress({'provider': 'openai', 'base_url': base,
                 'model': models[0], 'allow_remote': True})
             if urlsplit(base).hostname in {'localhost', '127.0.0.1', '::1'}:
                 raise ValueError('loopback')

@@ -49,6 +49,9 @@ tasks.register("privateReleaseApk") {
 
 dependencies {
     implementation("androidx.activity:activity:1.10.1")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.work:work-runtime:2.10.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20180813")
 }

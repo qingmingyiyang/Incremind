@@ -4,22 +4,36 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 import json
 import math
+from pathlib import Path
 import re
+import sqlite3
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from backend.recognition import RecognitionError, WorkScope
+from backend.shared.llm.deepseek_tools import is_official_deepseek_base_url
+from backend.shared.llm.model_prices import deepseek_tool_cost
 from backend.shared.secret_detection import redact_secrets
+from core.storage_provider.connection_scope import borrow_read_connection
+from core.storage_provider.observability import observe_connection
 from ..kernel.receipt_projection import PURPOSES, aggregate_cost, aggregate_usage, kernel_call_groups
 from ..original_sources import resolve_turn_material
+from ..rebuild_storage import build_rebuild_object_store
 from ..source_egress import SourceEgressService
 from .external_context import delivery_receipts
 from .task_egress import task_call_groups
 
 
 LABELS = {'ask': '问', 'organize': '整理', 'insight': '认识', 'task': '干活', 'asr': '转写',
-          'embedding': '向量', 'rerank': '重排', 'vision': '识图', 'search': '搜索', 'external': '外部 agent'}
+          'embedding': '向量', 'rerank': '重排', 'vision': '识图', 'search': '搜索', 'external': '外部 agent',
+          'fetch': '代抓链接'}
 _PURPOSE_IDS = {value: key for key, value in LABELS.items()}
 LEGACY_FIELDS = ('at', 'purpose', 'model', 'items', 'usage', 'duration', 'model_cost')
+_FETCH_UNBILLED = {'link_fetch_failed', 'deepseek_fetch_bad_request', 'deepseek_fetch_unauthorized',
+    'deepseek_fetch_insufficient_balance', 'deepseek_fetch_timeout', 'deepseek_fetch_request_too_large',
+    'deepseek_fetch_rate_limited', 'deepseek_fetch_server_error'}
+_ASR_REJECTED = {'deepseek_asr_bad_request', 'deepseek_asr_unauthorized', 'deepseek_asr_insufficient_balance',
+    'deepseek_asr_forbidden', 'deepseek_asr_not_found', 'deepseek_asr_file_too_large', 'deepseek_asr_rate_limited'}
+_ASR_RECEIPT_STATUS = {'sending': 'started', 'completed': 'completed', 'failed': 'failed'}
 
 
 def number(value):
@@ -155,6 +169,71 @@ def legacy_row(row):
     return value
 
 
+def _tool_quantity(body, *, completed, field, unbilled):
+    if body.get('status') == completed:
+        return body.get(field)
+    if body.get('status') == 'failed' and body.get('error_code') in unbilled:
+        return 0
+    return None
+
+
+def _ocr_page_counts(root, identities):
+    if root is None or not identities:
+        return {}
+    root = Path(root)
+    counts = {}
+    for path in (root / '.rebuild-data/ai-turns.sqlite3', root / 'ai-turns.sqlite3'):
+        if not path.is_file():
+            continue
+
+        def open_readonly():
+            return observe_connection(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5))
+
+        connection = borrow_read_connection(path, open_readonly)
+        try:
+            if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='ai_turn_immutable_payloads' AND type='table'").fetchone():
+                continue
+            for offset in range(0, len(identities), 250):
+                batch = identities[offset:offset + 250]
+                placeholders = ','.join('?' for _ in batch)
+                for identity, model, revision, pages, raw_route in connection.execute(
+                        "SELECT output.turn_id, json_extract(output.payload_json, '$.metadata.model'), "
+                        "json_extract(output.payload_json, '$.metadata.configuration_revision'), "
+                        "json_extract(output.payload_json, '$.metadata.usage.page_count'), route.payload_json "
+                        'FROM ai_turn_immutable_payloads output JOIN ai_turn_immutable_payloads route '
+                        "ON route.turn_id=output.turn_id AND route.kind='memory-model-route-v1' "
+                        "WHERE output.kind='memory-generation-output-v1' "
+                        "AND json_type(output.payload_json, '$.metadata.usage.page_count')='integer' "
+                        f'AND output.turn_id IN ({placeholders})', batch):
+                    route = json.loads(raw_route)
+                    if (route.get('purpose') != 'vision' or route.get('allow_remote') is not True
+                            or route.get('server_model_binding') is not None
+                            or not is_official_deepseek_base_url(route.get('base_url'))
+                            or not isinstance(model, str) or route.get('model') != model
+                            or type(revision) is not int or route.get('revision') != revision):
+                        continue
+                    if type(pages) is int and 1 <= pages <= 1000:
+                        counts[identity] = pages if identity not in counts else None
+        finally:
+            connection.close()
+    return counts
+
+
+def _price_ocr_call(calls, pages):
+    # 一份 PDF 的页数只归入其唯一成功的请求，其他尝试保持各自的已有费用或未知状态。
+    if len(calls) != 1 or pages is None:
+        return None
+    call = calls[0]
+    wires = call.get('wire_attempts', [])
+    succeeded = [wire for wire in wires if wire['status'] == 'succeeded']
+    if len(succeeded) != 1:
+        return None
+    priced = {**succeeded[0], 'cost': deepseek_tool_cost('ocr', pages)}
+    call['wire_attempts'] = [priced if wire is succeeded[0] else wire for wire in wires]
+    call['cost'] = aggregate_cost(call['wire_attempts'])
+    return pages
+
+
 class ReceiptHistory:
     def __init__(self, records, runtime_root):
         self.records, self.root = records, runtime_root
@@ -175,11 +254,43 @@ class ReceiptHistory:
                     snapshots=row['snapshots'], excluded=row['excluded'], status='delivered')
                 value['client'] = row['client']
                 result.append(value)
+        from .skills.receipts import publication_receipts
+        for body in publication_receipts(self.records):
+            value = _record('skill_publication', body['id'], body['at'], '外部 agent',
+                items=len(body['sources']), project_id=body['project_id'], costs=[],
+                materials=[{'type': 'recognition', **source, 'project_id': body['project_id']}
+                    for source in body['sources']], excluded=[], status='recorded')
+            value.update(action=body['action'], clients=body['targets'],
+                published_revision=body['published_revision'])
+            result.append(value)
         for row in self.records.list('v2_egress_receipts'):
             body = row.payload
             result.append(_record('historical', row.object_id, body.get('at'), '认识', model=body.get('model'),
                 items=body.get('items'), usage=body.get('usage'), status='historical'))
-        kernel = kernel_call_groups(self.root, records=self.records, include_attempts=include_attempts, remote_only=scope != 'models')
+        for row in self.records.list('v2_link_fetch_receipts'):
+            body = row.payload
+            quantity = _tool_quantity(body, completed='succeeded', field='count', unbilled=_FETCH_UNBILLED)
+            value = _record('link_fetch', row.object_id, body.get('at'), LABELS['fetch'], model='DeepSeek 代抓',
+                items=body.get('count'), project_id=body.get('project_id'),
+                materials=[{'type': 'link', 'id': body.get('url'), 'revision': None,
+                    'project_id': body.get('project_id')}], excluded=[], status='recorded',
+                costs=[deepseek_tool_cost('fetch', quantity)])
+            value['materials_basis'] = 'link_fetch_address'
+            result.append(value)
+        kernel = kernel_call_groups(self.root, records=self.records, include_attempts=True, remote_only=scope != 'models')
+        ocr_pages = _ocr_page_counts(self.root, [group['turn_id'] for group in kernel if group['kind'] == 'media.image_read'])
+        asr_chunks = set()
+        if self.root is not None:
+            store, _ = build_rebuild_object_store(self.root)
+            for body in store.list('cloud_asr_dispatches'):
+                if body.get('provider') != 'deepseek' or body.get('model') != 'deepseek-asr':
+                    continue
+                quantity = _tool_quantity(body, completed='completed', field='billed_seconds', unbilled=_ASR_REJECTED)
+                asr_chunks.add((body.get('project_id'), body.get('source_id')))
+                result.append(_record('asr_dispatch', body['id'], body.get('completed_at') or body.get('created_at'),
+                    LABELS['asr'], model='deepseek-asr', items=1, duration=body.get('billed_seconds'),
+                    project_id=body.get('project_id'), costs=[deepseek_tool_cost('asr', quantity)],
+                    status=_ASR_RECEIPT_STATUS.get(body.get('status'), 'recorded')))
         call_owners = {(call['turn_id'], call['model_request_id']): call for group in kernel for call in group['calls']}
         for group in kernel:
             if legacy and group['kind'] not in PURPOSES:
@@ -199,7 +310,8 @@ class ReceiptHistory:
             purposes = {purpose for call in calls for purpose in (call.get('egress') or {}).get('settings_revision', {})}
             base_label = PURPOSES.get(group['kind'], '其他')
             label = {'rerank': '重排', 'embedding': '向量', 'asr': '转写'}.get(next(iter(purposes)), base_label) if len(purposes) == 1 else base_label
-            value = _record('kernel', group['turn_id'], max(call['completed_at'] for call in calls), label,
+            pages = _price_ocr_call(calls, ocr_pages.get(group['turn_id'])) if group['kind'] == 'media.image_read' else None
+            value = _record('kernel', group['turn_id'], max(call['completed_at'] for call in calls), label, items=pages,
                 model=' · '.join(sorted({call['model_id'] for call in calls if call.get('model_id')})) or None,
                 usage=usage_totals(calls), duration=sum(call['duration_ms'] for call in calls) / 1000,
                 costs=wire_costs(calls), project_id=group['project_id'], turn_id=group['turn_id'],
@@ -212,6 +324,9 @@ class ReceiptHistory:
                 value['materials_basis'] = 'answer_input_requires_verification'
             # 旧数组费用继续使用原完整费用 owner；新读模型另保留部分已知金额。
             value['model_cost'] = aggregate_cost(calls)
+            if not include_attempts:
+                calls = [{key: item for key, item in call.items() if key != 'wire_attempts'} for call in calls]
+                value['_calls'] = calls
             result.append(value)
         for task in self.records.list('recognition_tasks'):
             for calls in task_call_groups(self.records, self.root, task_id=task.object_id):
@@ -240,6 +355,11 @@ class ReceiptHistory:
             receipts = row.payload.get('remote_processing_receipts', [])
             if not isinstance(receipts, list):
                 continue
+            project = row.payload.get('project_id')
+            # 原件重试会登记新的 run_id，转写片段继续使用首次发送的 source_id。
+            has_deepseek_chunks = any(isinstance(receipt, dict) and isinstance(receipt.get('asr'), dict)
+                and receipt['asr'].get('model') == 'deepseek-asr' and isinstance(receipt.get('run_id'), str)
+                and (project, 'source-' + receipt['run_id']) in asr_chunks for receipt in receipts)
             for position, receipt in enumerate(receipts):
                 if not isinstance(receipt, dict):
                     continue
@@ -249,6 +369,8 @@ class ReceiptHistory:
                                                   for at in organized.get(row.object_id, [])):
                         continue
                     if isinstance(receipt.get(key), dict):
+                        if key == 'asr' and receipt[key].get('model') == 'deepseek-asr' and has_deepseek_chunks:
+                            continue
                         result.append(_record('intake', row.object_id, receipt.get('consented_at'), label,
                             model=receipt[key].get('model'), items=1, project_id=row.payload.get('project_id'),
                             sub=[position, key], status='historical'))
@@ -400,6 +522,10 @@ class ReceiptHistory:
     def _material(self, descriptor, receipt):
         fields = ('type', 'id', 'revision', 'project_id')
         result = {key: descriptor.get(key) for key in fields}
+        if receipt.get('origin', {}).get('kind') == 'link_fetch':
+            address = descriptor.get('id')
+            return {**result, 'availability': 'available', 'reason': None,
+                'title': redact_secrets(address) if isinstance(address, str) else None, 'current_private': False}
         result.update(availability='unavailable', reason='material_identity_unavailable')
         if set(descriptor) == {*fields, 'namespace'} and isinstance(descriptor['namespace'], str) and descriptor['namespace']:
             return {**result, 'namespace': descriptor['namespace'], 'reason': 'material_authority_unavailable'}

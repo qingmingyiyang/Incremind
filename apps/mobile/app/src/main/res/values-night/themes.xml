@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="IncremindTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorAccent">@color/red</item>
+    </style>
+    <style name="IncremindDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/warm_paper_dialog</item>
+        <item name="android:colorBackground">@color/panel</item>
+        <item name="android:colorAccent">@color/red</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/ink2</item>
+    </style>
+    <style name="IncremindShareTheme" parent="IncremindDialog">
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

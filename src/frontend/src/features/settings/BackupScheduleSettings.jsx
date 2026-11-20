@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Row, Icon } from '../../shared/ui';
 import { deviceIdentity, isDeviceIdentity, userStorageKey } from '../../shared/api/deviceTransport';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
-import { loadBackupSchedule, loadBackupScheduleCommand, newBackupCommand, saveBackupSchedule } from '../rebuild/localMemoryVaultApi';
+import { loadBackupSchedule, loadBackupScheduleCommand, newBackupCommand, saveBackupSchedule } from './localMemoryVaultApi';
 import { backupScheduleFields, createBackupCommand, isBackupCommandSettled, readBackupCommands, saveBackupCommand, settleBackupCommand, validBackupSchedule } from './backupCommands';
 import { reconcileBackupSchedule } from './backupScheduleState';
 

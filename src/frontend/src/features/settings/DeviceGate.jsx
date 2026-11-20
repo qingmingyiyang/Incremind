@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
+import { clientCapabilities } from '../../shared/lib/clientCapabilities';
 import { saveDeviceCredential, saveMobileDeviceSession, isAndroidWorkbench, readUserSpace, selectUserSpace, userStorageKey, deviceIdentity, isDeviceIdentity, forgetDeviceCredential } from '../../shared/api/deviceTransport';
 import { devicesApi } from './devicesApi';
 import { usersApi } from './usersApi';
 import './Settings.css';
 import { UserSpaceHeader } from '../../shared/ui/UserSpaceHeader';
+import { Icon } from '../../shared/ui/Icon';
 import { resumeAuthenticatedPage } from './loginNavigation';
 
 const PAIRING_MESSAGES = {
@@ -134,11 +136,12 @@ export function DeviceGate({ children }) {
     history.replaceState(null, '', location.pathname + '#view=settings&project_id=default&section=devices');
     window.dispatchEvent(new Event('hashchange'));
   }
-  const headerStart = server ? <div className="ui-shell-space-context">
-    <span className="ui-shell-space-name" title={`${space?.name || caller?.name || '自己'}的空间`}>{space?.name || caller?.name || '自己'}的空间</span>
+  const spaceName = space?.name || caller?.name;
+  const headerStart = server && clientCapabilities().userAdmin ? <div className="ui-shell-space-context">
+    <span className="ui-shell-space-name" title={`${spaceName || '自己'}的空间`}>{spaceName ? <span data-user-content="">{spaceName}</span> : '自己'}的空间</span>
     {space && <button type="button" aria-label={`${space.name} · 返回自己的空间`} onClick={() => selectUserSpace(null)}>返回自己</button>}
     {(space || caller?.role === 'admin') && <button type="button" aria-label="返回用户管理" onClick={returnToManagement}>用户管理</button>}
-    <button type="button" onClick={logout} disabled={busy}>退出登录</button>
+    <button type="button" aria-label="退出登录" title="退出登录" onClick={logout} disabled={busy}><Icon name="logout" size={16}/></button>
     {error && <span role="alert">{error}</span>}
   </div> : null;
   if (state === 'ready') return <UserSpaceHeader.Provider value={headerStart}>
@@ -147,7 +150,7 @@ export function DeviceGate({ children }) {
   return <div className="device-pair-page"><main className="settings-page"><section>
     <h1>{mobile ? 'Android 设备' : pairing ? '设备配对' : '登录'}</h1>{state === 'checking' ? <span role="status">读取中</span> : state === 'error'
       ? <p role="alert">{error} <button type="button" onClick={() => { setState('checking'); setRetry(value => value + 1); }}>重试</button></p>
-      : mobile ? <p role="status">请在 App 内扫描邀请二维码</p>
+      : mobile ? <p role="status">在应用内扫描邀请二维码</p>
       : pairing ? <form onSubmit={exchange} aria-busy={busy}>
         {pairingIssue && <p role="alert" id="device-pairing-message">{PAIRING_MESSAGES[pairingIssue]}</p>}
         <label>配对码<input ref={pairingCode} aria-label="配对码" type="password" autoComplete="off" autoCapitalize="none" spellCheck={false}

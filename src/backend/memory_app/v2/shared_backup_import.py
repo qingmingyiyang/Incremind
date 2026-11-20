@@ -20,7 +20,7 @@ from core.storage_provider.record_lineage import HEAD_COLLECTIONS, capture_linea
 from core.storage_provider.source_asset_authority import read_source_asset_authority
 from backend.memory_app.backup_archive import safe_backup_path, _parts
 from .backup_transfers import command_id
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .privacy import is_private_project, set_private_project_in_transaction
 from .projects import _name, assign_scene
 from .recall_preferences import set_preference
@@ -161,12 +161,12 @@ class SharedBackupImports:
         qualified = archive.qualifications.get((collection, row.object_id))
         if qualified is not None:
             if qualified['status'] == 'historical':
-                return get('archive_copy', version='@1')({'project_private': True, 'explicit_private': True,
+                return get('archive_copy', version=PINNED_VERSIONS['archive_copy']['version'])({'project_private': True, 'explicit_private': True,
                     'ancestor_private': True, 'authority': 'portable'})
             if qualified['status'] != 'verified':
                 _error('source_unverifiable')
             if qualified['authority'] == 'nonportable_native':
-                return get('archive_copy', version='@1')({
+                return get('archive_copy', version=PINNED_VERSIONS['archive_copy']['version'])({
                     'project_private': is_private_project(archive.records, archive.project_id),
                     'explicit_private': qualified['private'], 'ancestor_private': False,
                     'authority': 'nonportable_native'})
@@ -202,7 +202,7 @@ class SharedBackupImports:
                 if source is None:
                     _error('candidate_source_missing')
                 private = private or self._private(archive, 'recognitions', source)['private']
-        return get('archive_copy', version='@1')({'project_private': is_private_project(archive.records, archive.project_id),
+        return get('archive_copy', version=PINNED_VERSIONS['archive_copy']['version'])({'project_private': is_private_project(archive.records, archive.project_id),
             'explicit_private': private, 'ancestor_private': False, 'authority': 'portable'})
 
     def _plan(self, archive, actor, destination, command, writer):

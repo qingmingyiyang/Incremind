@@ -13,12 +13,12 @@ from core.storage_provider import (
     load_vault_recovery_operation,
     recover_vault_operation,
 )
-from backend.memory_app.runtime_recovery import (
+from backend.shared.runtime_recovery import (
     adopt_prepared_runtime,
     load_runtime_recovery_operation,
     recovery_operation_kind,
 )
-from core.storage_provider.vault_operational_recovery import _remove_stale_lease
+from core.storage_provider.vault_operational_recovery import _remove_stale_lease, is_retention_lease_owner
 
 
 _OPERATION_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,95}$")
@@ -112,13 +112,17 @@ def _reconcile_dead_lease(operations: Path, root: Path) -> None:
         owner = payload["pid"]
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise VaultOperationalRecoveryError("recovery lease is unreadable") from error
-    if (not isinstance(operation_id, str) or _OPERATION_ID.fullmatch(operation_id) is None
-            or type(owner) is not int or owner <= 0):
+    if not isinstance(operation_id, str) or type(owner) is not int or owner <= 0:
+        raise VaultOperationalRecoveryError("recovery lease operation is invalid")
+    retention = is_retention_lease_owner(operation_id)
+    if not retention and _OPERATION_ID.fullmatch(operation_id) is None:
         raise VaultOperationalRecoveryError("recovery lease operation is invalid")
     journal = operations / f"{operation_id}.json"
     if not journal.exists() and not journal.is_symlink():
         _require_unrecorded_runtime_lease(operations, root, operation_id)
     else:
+        if retention:
+            raise VaultOperationalRecoveryError("automatic backup retention lease has a restore journal")
         runtime = recovery_operation_kind(operations_root=operations, operation_id=operation_id) == "runtime"
         operation = (load_runtime_recovery_operation if runtime else load_vault_recovery_operation)(
             operations_root=operations, operation_id=operation_id)

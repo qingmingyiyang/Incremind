@@ -10,6 +10,23 @@ Android 安装网页应用、iPhone 快捷指令和多图视频的发送步骤�
 
 导入使用页面读取到的修订替换登录态；格式、域、有效期或修订检查失败时保留旧值。删除登录移除当前登录态，不删除已存入的资料。Cookie 的使用期由网站决定，网站要求重新认证时需要更新。
 
+## 电脑浏览器登录小红书
+
+在有图形桌面的电脑上，从 Incremind 源码目录运行。将示例地址替换为你的 Incremind 网页 HTTPS 根地址。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-platform-login.txt
+.\.venv\Scripts\python.exe tools/xiaohongshu_login.py --server https://example.invalid
+```
+
+1. 在工具打开的小红书官网窗口完成扫码或站内验证。工具看到已登录的个人入口和该页面适用的会话 Cookie 后，才准备导入。
+2. 在随后打开的 Incremind 窗口登录接收账号。确认当前空间后，点击小红书设置里的导入。
+3. 工具核对本次保存的响应，关闭临时窗口。网页登录建立的临时 Incremind 设备会话会尝试退出。
+
+Windows 默认使用 Microsoft Edge，可用 `--browser chrome` 指定已安装的 Chrome。也可先执行 `python -m playwright install chromium`，再用同一 Python 环境运行工具并指定 `--browser chromium`。
+
+工具只读取新窗口中属于小红书的 Cookie，通过 Incremind 现有导入表单提交。Cookie 保留在本次会话内存中，导入沿用账号隔离、加密保存和修订检查。可见浏览器登录和登录态判断分别参考了 [xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/cmd/login/main.go) 与 [MediaCrawler](https://github.com/NanmiCoder/MediaCrawler/blob/main/media_platform/xhs/login.py#L150)。
+
 ## 真实扫码
 
 B站 使用 [B站 Passport 实际签发接口](https://passport.bilibili.com/x/passport-login/web/qrcode/generate) 生成二维码，由 B站 App 扫码并确认。页面最多等待 180 秒，每次轮询间隔至少 3 秒，最多 60 次。可随时关闭；过期后重新生成。同一部手机使用时，可以长按保存二维码图片，再在对应 App 的扫一扫中从相册选择图片，前提是该 App 支持相册识码；也可以在另一块屏幕上展示二维码供手机扫描。
@@ -46,4 +63,6 @@ B站保持字幕优先，字幕不可用时沿用原音频转写。小红书保�
 
 已实际核验 B站官方匿名二维码生成与未扫码等待状态；已在临时数据根核验 DPAPI 加密、有限格式解析、修订冲突、设备隔离、删除、定域 Cookie 注入和反射拦截。扫码确认及 Cookie 返回的成功分支使用合成平台响应验证，没有登录真实账号，没有读取用户现有浏览器数据。
 
-小红书服务器实测已打开官方 `/login` 页面并得到 HTTP 200。该页面的后续请求曾返回 HTTP 461，本轮尚未取得二维码或完成真实账号登录。设置中的 Cookie 导入可以提交已有网页登录态。浏览器流程的 SQLite/DPAPI、修订冲突、线程归属、取消与过期、无 Cookie 资源请求和重定向拦截已有本地检查。
+小红书服务器实测已打开官方 `/login` 页面并得到 HTTP 200。后续登录激活请求返回 HTTP 461，服务器未取得二维码。浏览器流程的 SQLite/DPAPI、修订冲突、线程归属、取消与过期、无 Cookie 资源请求和重定向拦截已有本地检查。
+
+电脑工具在独立 Edge 窗口取得了小红书官方二维码。在隔离 Incremind 实例使用合成登录态，已验证导入响应、刷新回读、目标地址校验和临时设备退出。真实账号扫码确认及后续资料读取待验收。

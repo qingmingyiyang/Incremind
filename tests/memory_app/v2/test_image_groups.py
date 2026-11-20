@@ -9,6 +9,7 @@ from tests.memory_app.v2.test_vision_intake import vision_env
 from tests.memory_app.v2.test_image_read import screenshot_bytes
 from tests.memory_app.v2.test_workbench_remember import post, wait
 from tests.memory_app.v2.test_timing_routes import finish_background
+from tests.memory_app.v2.real_app_fixture import real_group_http
 
 
 @pytest.mark.parametrize('mode', ['local', 'remote'])
@@ -74,41 +75,41 @@ def test_group_upload_creates_one_original_in_order_and_keeps_every_attachment(v
     assert env.records.list('recognitions') == ()
 
 
-def test_group_total_budget_includes_first_image_and_failed_owner_write_is_atomic(vision_env):
+def test_group_total_budget_includes_first_image_and_failed_owner_write_is_atomic(real_group_http):
     import sqlite3
-    env = vision_env
+    root, records, http = real_group_http
     from backend.memory_app.workspace_contracts import _MAX_FILE
-    response = env.http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
+    response = http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
         files=[('file', ('first.png', b'a' * (_MAX_FILE // 2 + 1), 'image/png')),
             ('files', ('second.png', b'b' * (_MAX_FILE // 2), 'image/png'))])
     assert response.status_code == 413
-    assert env.records.list('workspace_items') == () and env.records.list('v2_image_groups') == ()
-    assert list((env.root / 'workspace').iterdir()) == []
-    with sqlite3.connect(env.records.database_path) as connection:
+    assert records.list('workspace_items') == () and records.list('v2_image_groups') == ()
+    assert list((root / 'workspace').iterdir()) == []
+    with sqlite3.connect(records.database_path) as connection:
         connection.execute("CREATE TRIGGER reject_group BEFORE INSERT ON crp_structured_records "
             "WHEN NEW.collection='v2_image_groups' BEGIN SELECT RAISE(ABORT,'injected-group-failure'); END")
     with pytest.raises(sqlite3.IntegrityError, match='injected-group-failure'):
-        env.http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
+        http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
             files=[('file', ('first.png', screenshot_bytes(), 'image/png')),
                 ('files', ('second.png', screenshot_bytes(), 'image/png'))])
-    assert env.records.list('workspace_items') == () and env.records.list('v2_image_groups') == ()
-    assert list((env.root / 'workspace').iterdir()) == []
+    assert records.list('workspace_items') == () and records.list('v2_image_groups') == ()
+    assert list((root / 'workspace').iterdir()) == []
 
 
-def test_bad_group_container_is_controlled_and_partial_upload_is_removed(vision_env):
-    env = vision_env
-    bad = env.http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
+def test_bad_group_container_is_controlled_and_partial_upload_is_removed(real_group_http):
+    root, records, http = real_group_http
+    bad = http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
         files=[('file', ('first.png', screenshot_bytes(), 'image/png')), ('files', ('notes.txt', b'notes', 'text/plain'))])
     assert bad.status_code == 415
-    assert env.records.list('workspace_items') == () and env.records.list('v2_image_groups') == ()
-    assert list((env.root / 'workspace').iterdir()) == []
-    good = env.http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
+    assert records.list('workspace_items') == () and records.list('v2_image_groups') == ()
+    assert list((root / 'workspace').iterdir()) == []
+    good = http.post('/api/v2/workbench/files', data={'project_id': 'alpha'},
         files={'file': ('first.png', screenshot_bytes(), 'image/png')})
     identity = good.json()['id']
-    with env.records.begin() as tx:
+    with records.begin() as tx:
         tx.put('v2_image_groups', identity, {'item_id': identity, 'project_id': 'alpha', 'images': ['wrong-container']}, expected_revision=0)
         tx.commit()
-    response = env.http.get(f'/api/v2/workbench/items/{identity}/images?project_id=alpha')
+    response = http.get(f'/api/v2/workbench/items/{identity}/images?project_id=alpha')
     assert response.status_code == 409 and response.json()['detail'] == 'image_material_binding_invalid'
 
 

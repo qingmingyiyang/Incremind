@@ -1,6 +1,6 @@
 import { productFetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 import { sharedProjectList, sharedProjectDetail, sharedDirectory, sharedInvitations, sharedActivity, sharedPending } from './sharedProjectViews';
 import { sharedScopes } from './sharedScopeViews';
 

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
+import { clientCapabilities } from '../../shared/lib/clientCapabilities';
 import { deviceIdentity, isDeviceIdentity, userStorageKey } from '../../shared/api/deviceTransport';
 import { recognitionApi } from '../../shared/api/recognitionApi';
-import { applyTheme, readStoredTheme } from '../rebuild/themeBootstrap';
-import { loadBackupSchedule, loadBackupScheduleCommand, newBackupCommand, saveBackupSchedule } from '../rebuild/localMemoryVaultApi';
+import { applyTheme, readStoredTheme } from './themeBootstrap';
+import { loadBackupSchedule, loadBackupScheduleCommand, newBackupCommand, saveBackupSchedule } from './localMemoryVaultApi';
 import { backupScheduleFields, createBackupCommand, readBackupCommands, saveBackupCommand, settleBackupCommand, validBackupSchedule } from './backupCommands';
 import { buildQuickPreview, parseQuickAddition, scheduleLabel, sameConstraint, weeklySchedule, createConstraintCommand, constraintFromCommand } from './quickSettingsParser';
 import { readSharedCommands, saveSharedCommand, clearSharedCommand } from '../shared-projects/sharedProjectCommands';
@@ -11,7 +12,7 @@ import { readSharedCommands, saveSharedCommand, clearSharedCommand } from '../sh
 const labels = { generation: '生成', vision: '识图', asr: '转写', embedding: '向量', rerank: '重排', search: '搜索' };
 const conflict = () => Object.assign(new Error('设置已变化 · 重新预览'), { status: 409 });
 
-function changeOf(text, value, projects, showAgentTools) {
+function changeOf(text, value, projects) {
   const phrase = text.trim();
   if (!phrase) return null;
   const addition = parseQuickAddition(phrase, projects);
@@ -45,7 +46,7 @@ function changeOf(text, value, projects, showAgentTools) {
   if (off === on) return { error: '写明开启或关闭及用途 · 重新输入' };
   const enabled = on;
   if (/外部\s*agent/i.test(phrase) && /外发/.test(phrase)) {
-    if (!showAgentTools) return { error: '外部 Agent 设置请使用网页版' };
+    if (!clientCapabilities().externalAgent) return { error: '外部 agent 设置 · 使用网页版' };
     return { kind: 'agent', label: '外部 agent · 外发', from: value.external_agent.allow_remote, to: enabled, revision: value.external_agent.revision };
   }
   if (purposeMatches.length !== 1 || !/外发/.test(phrase)) return { error: '写明一个用途及外发操作 · 重新输入' };
@@ -57,7 +58,7 @@ function changeOf(text, value, projects, showAgentTools) {
 
 const stateLabel = value => typeof value === 'boolean' ? value ? '开' : '关' : { local: '本机', remote: '外接', api: 'API', system: '跟随系统', light: '浅色', dark: '深色' }[value] || value;
 
-export function QuickSettings({ value, projects, api, run, busy, onBackupScheduleChange, showAgentTools = true }) {
+export function QuickSettings({ value, projects, api, run, busy, onBackupScheduleChange }) {
   const [text, setText] = useState(''), [preview, setPreview] = useState(null), [saved, setSaved] = useState('');
   const [epoch, setEpoch] = useState(0), [working, setWorking] = useState(false), [error, setError] = useState('');
   const [pending, setPending] = useState(null);
@@ -97,7 +98,7 @@ export function QuickSettings({ value, projects, api, run, busy, onBackupSchedul
     if (!token || !isDeviceIdentity(actor)) return;
     setError(''); setSaved(''); setPreview(null); setWorking(true);
     try {
-      let change = parseQuickAddition(input) || changeOf(input, value, projects, showAgentTools);
+      let change = parseQuickAddition(input) || changeOf(input, value, projects);
       if (change?.kind === 'constraint') {
         const prior = readConstraintPending();
         if (prior) { updatePending(prior); throw new Error('上次约束保存待核对'); }
@@ -263,7 +264,7 @@ export function QuickSettings({ value, projects, api, run, busy, onBackupSchedul
   }
   return <details className="settings-quick">
     <summary>快捷命令{visible && pending && <span> · 有操作待核对</span>}</summary>
-    <p id="settings-quick-help" className="settings-quick-help">每次输入一项。支持切换主题、设置项目私密、切换模型{showAgentTools ? '或外部 agent' : ''}外发、切换识图或向量方式、设置每周备份和添加项目约束。</p>
+    <p id="settings-quick-help" className="settings-quick-help">每次输入一项。支持切换主题、设置项目私密、切换模型或外部 agent 外发、切换识图或向量方式、设置每周备份和添加项目约束。</p>
     <form className="settings-quick-input" onSubmit={event => { event.preventDefault(); makePreview(); }}>
       <input aria-label="快捷命令" aria-describedby="settings-quick-help" placeholder="例如：切换到深色" value={visible ? text : ''} disabled={!visible} onChange={event => { edit.current += 1; gate.invalidate('preview'); setText(event.target.value); setPreview(null); setSaved(''); if (!operation.current) setWorking(false); }}/>
       {visible && saved && <span role="status">{saved}</span>}<button type="submit" disabled={!visible || busy || working || Boolean(pending) || !text.trim()}>预览</button>

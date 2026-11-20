@@ -1,0 +1,27 @@
+.settings-sync-device {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.settings-sync-device time {
+  font-family: var(--mono);
+}
+.settings-page .settings-expand input.settings-sync-command {
+  font-family: var(--mono);
+}
+.settings-sync-pairing .settings-facts {
+  margin-bottom: 12px;
+}
+.settings-sync-pairing .settings-facts > .ui-row {
+  width: 100%;
+}
+.settings-sync-pairing .settings-facts .ui-row-meta {
+  max-width: 100%;
+  width: 100%;
+}
+.settings-sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}

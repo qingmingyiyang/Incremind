@@ -1,11 +1,16 @@
 """Persist routed parts and reuse the existing single-intent executors."""
 import asyncio
+from dataclasses import dataclass
+from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException
-from ..workspace_contracts import _now
+from starlette.concurrency import run_in_threadpool
+from ..workspace_contracts import _now, _project
 from .turn_execution import TurnExecutionService, safe_failure
-from .intent import parse_scope_tag, scope_tag_match
+from .intent import parse_scope_tag, scope_tag_match, route_intent
+from .favorites import is_favorite_url
+from .policies import get, override
 from .attachments import attachment_ids, expand_parts
 from .route import internal_route_dump
 
@@ -165,3 +170,154 @@ async def execute_parts(body, plan, *, records, instance, execute, project, scen
     if learning is not None:
         learning.observe_public(identity)
     return response
+
+
+@dataclass(frozen=True)
+class RoutedTurnPipeline:
+    accepted_clock: Any
+    accepted_message: Any
+    entry_versions: Any
+    execute_redo: Any
+    project_for_tag: Any
+    shared_remember: Any
+    execute_one: Any
+    workspace: Any
+    incoming_query: Any
+    records: Any
+    reminders: Any
+    routes: Any
+    shared_routes: Any
+    instance: Any
+    executions: Any
+    application: Any
+    complete_route_example: Any
+    execute_favorites: Any
+    quick_outcome: Any
+
+    async def execute_routed_part(self, body, **options):
+        execute_favorites, execute_one = self.execute_favorites, self.execute_one
+        _, _, cleaned = parse_scope_tag(body.get('text', ''))
+        if body['intent'] == 'remember' and not body.get('item_id') and cleaned and is_favorite_url(cleaned.split()[0]):
+            return await execute_favorites(body, **options)
+        return await execute_one(body, **options)
+
+    async def execute_turn(self, body, *, request_key=None, on_started=None, on_delta=None, on_plan=None, on_frame=None,
+                           acceptance=None):
+        accepted_clock, accepted_message, entry_versions, execute_redo, execute_turn_prepared = (
+            self.accepted_clock, self.accepted_message, self.entry_versions, self.execute_redo, self.execute_turn_prepared)
+        token = accepted_clock.set(acceptance['accepted_at'] if acceptance is not None else _now())
+        accepted_token = accepted_message.set(acceptance)
+        try:
+            with override(**entry_versions()):
+                if '_redo' in body:
+                    return await execute_redo(body, request_key=request_key)
+                return await execute_turn_prepared(body, request_key=request_key, on_started=on_started,
+                    on_delta=on_delta, on_plan=on_plan, on_frame=on_frame)
+        finally:
+            accepted_message.reset(accepted_token)
+            accepted_clock.reset(token)
+
+    async def execute_turn_prepared(self, body, *, request_key=None, on_started=None, on_delta=None, on_plan=None, on_frame=None):
+        (project_for_tag, shared_remember, execute_one, workspace, incoming_query, records, reminders,
+         accepted_clock, accepted_message, routes, shared_routes, instance, execute_routed_part,
+         executions, application, complete_route_example, execute_favorites, _quick_outcome) = (
+            self.project_for_tag, self.shared_remember, self.execute_one, self.workspace, self.incoming_query,
+            self.records, self.reminders, self.accepted_clock, self.accepted_message, self.routes,
+            self.shared_routes, self.instance, self.execute_routed_part, self.executions, self.application,
+            self.complete_route_example, self.execute_favorites, self.quick_outcome)
+        route_meta = None
+        project = _project(body.get('project_id', 'default'))
+        text = body.get('text', '')
+        tag, scene, cleaned = parse_scope_tag(text)
+        if tag:
+            project = project_for_tag(tag)
+        requested = body.get('intent')
+        shared = body.get('scope_kind') == 'shared'
+        selected_remember = shared_remember.selection(request_key) if shared_remember.is_submission(body) else None
+        if selected_remember is not None:
+            if on_plan:
+                await on_plan('remember')
+            return await execute_one({**body, 'intent': 'remember'}, request_key=request_key,
+                route_meta=selected_remember['route'])
+        items = attachment_ids(body)
+        for attachment in items:
+            workspace.items.item_for(_project(attachment), project)
+        if requested not in {None, 'auto', 'remember', 'ask', 'do', 'inspiration'}:
+            raise HTTPException(400, 'invalid_intent')
+        if (requested in {None, 'auto'} and not items
+                and getattr(get('retrieve'), 'agentic', False)):
+            from .agentic_rag import pending_clarification
+            clarification_query = incoming_query(project, scope_kind=body.get('scope_kind', 'personal'))
+            if pending_clarification(clarification_query, records, project, body.get('thread_id')) is not None:
+                # 此处已在原 TurnExecutionService 的幂等认领之后，同键回放不会重新路由。
+                body, requested = {**body, 'intent': 'ask'}, 'ask'
+        parsed = None
+        reminder_branch = False
+        if (not shared and requested in {None, 'auto', 'remember'} and reminders is not None
+                and not items and cleaned.startswith('提醒我')):
+            try:
+                get('remind', version=reminders.policy_version)
+            except ValueError as error:
+                if str(error) != 'unknown_policy_interface':
+                    raise
+                # 候选尚未激活时沿原路径处理；非法版本等真实契约错误继续抛出。
+            else:
+                reminder_branch = True
+                parsed = reminders.parse(text, eligible_text=cleaned)
+        if reminder_branch:
+            if on_plan:
+                representation = await on_plan('remember')
+                if representation != 'sse':
+                    on_started = on_delta = on_frame = None
+            # 解析不出时间时仍由原普通记住处理，不再交路由重新选择意图。
+            return await execute_one({**body, 'intent': 'remember'}, request_key=request_key,
+                on_started=on_started, on_delta=on_delta, on_frame=on_frame, prepared_reminder=parsed)
+        previous_outcome = _quick_outcome(records, body, project=project, tag=tag, text=cleaned,
+            accepted_at=accepted_clock.get(), acceptance=accepted_message.get())
+        if previous_outcome is not None:
+            if on_plan and await on_plan('do') != 'sse':
+                on_started = on_delta = on_frame = None
+            return await execute_one({**body, 'intent': 'do', 'continue_from': previous_outcome},
+                request_key=request_key, on_started=on_started, on_delta=on_delta, on_frame=on_frame)
+        if (requested in {None, 'auto'} or 'item_ids' in body
+                or requested == 'do' and body.get('executor', 'builtin') == 'builtin'
+                and getattr(get('route'), 'classify_manual_do', False)):
+            selected_routes = routes
+            if body.get('scope_kind') == 'shared':
+                selected_routes = shared_routes(routes, incoming_query(project, scope_kind='shared'))
+            plan = await run_in_threadpool(selected_routes.route, text, project_id=project,
+                request_key=request_key or 'request-' + uuid4().hex, has_files=bool(items), intent=requested)
+            if shared and (len(plan.parts) != 1 or plan.parts[0].intent not in {'ask', 'do', 'remember'}):
+                raise HTTPException(409, 'shared_intent_not_available')
+            if on_plan:
+                representation = await on_plan('multi' if len(plan.parts) > 1 or 'item_ids' in body else plan.parts[0].intent)
+                if representation != 'sse':
+                    on_started = on_delta = on_frame = None
+            route_policy = get('route')
+            requires_model = getattr(route_policy, 'requires_model_routing', None)
+            classification_required = (requested == 'do' or requested in {None, 'auto'}
+                and requires_model is not None and requires_model(cleaned))
+            if (getattr(route_policy, 'data_operations', False)
+                    and (classification_required or any(part.intent == 'do' for part in plan.parts))
+                    and plan.mode != 'model' and plan.reason != 'explicit_lexicon_instruction'):
+                raise HTTPException(409, 'turn_interrupted')
+            if len(plan.parts) > 1 or 'item_ids' in body:
+                result = await execute_parts(body, plan, records=records, instance=instance, execute=execute_routed_part,
+                    project=project, scene=scene, request_key=request_key, complete=executions.complete,
+                    on_started=on_started, on_delta=on_delta, on_frame=on_frame,
+                    learning=getattr(application.state, 'product_steer_learning', None),
+                    message_accepted_at=accepted_clock.get(), acceptance=accepted_message.get())
+                complete_route_example(result['turn']['id'])
+                return result
+            part = plan.parts[0]
+            route_meta = {key:getattr(plan, key) for key in ('mode', 'usage', 'egress_receipt_id')}
+            body = {**body, 'intent':part.intent}
+            if part.situation is not None or getattr(part, 'data_operation', None) is not None:
+                return await execute_one(body, request_key=request_key, on_started=on_started,
+                    on_delta=on_delta, on_frame=on_frame, situation=part.situation, route_meta=route_meta,
+                    data_operation=getattr(part, 'data_operation', None))
+        _, _, cleaned = parse_scope_tag(body.get('text', ''))
+        intent = body['intent'] if 'intent' in body else get('route')(route_intent, body.get('text', ''), bool(body.get('item_id')))
+        if not shared and intent == 'remember' and not body.get('item_id') and cleaned and is_favorite_url(cleaned.split()[0]):
+            return await execute_favorites(body, **({'route_meta':route_meta} if route_meta else {}))
+        return await execute_one(body, request_key=request_key, on_started=on_started, on_delta=on_delta, on_frame=on_frame, route_meta=route_meta)

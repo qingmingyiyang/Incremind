@@ -1,14 +1,23 @@
-"""HTTP content negotiation and SSE delivery; no generation or persistence."""
 import asyncio
+from dataclasses import dataclass
 import json
 import re
 from time import monotonic
 from threading import Lock
+from typing import Any
+from uuid import uuid4
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
-from core.storage_provider.connection_scope import create_scoped_task
+from core.storage_provider.connection_scope import create_scoped_task, with_connection_scope
 from starlette.responses import JSONResponse
+from backend.shared.runtime_logging import bind_turn_id
+from ..workspace_contracts import _json, _project, _text
+from .attachments import attachment_ids
+from .intent import parse_scope_tag, route_intent
+from .policies import get, override
+from .task_do import TASK_EXECUTIONS
 from .turn_execution import safe_failure
 
 
@@ -102,6 +111,8 @@ class SSEDelivery:
         self.uncommitted_visible = uncommitted_visible
 
     def started(self, value):
+        if self.project_result is not None:
+            value = self.project_result(value)
         self._publish("started", value)
 
     def delta(self, text, *, sequence=None):
@@ -246,3 +257,193 @@ async def routed_response(service, body, key, accept, *, project_result=None, un
                 choice.set_result('json')
         waiter.cancel()
         raise
+
+
+@dataclass(frozen=True)
+class WorkbenchRequests:
+    application: Any
+    records: Any
+    workspace: Any
+    project_for_tag: Any
+    shared_remember: Any
+    experimental: Any
+    shared_answer_delivery_visible: Any
+    executions: Any
+    entry_versions: Any
+    public_task_stream: Any
+    request_memory_identity: Any
+    view: Any
+    record_stop: Any
+    research: Any
+    scoped: Any
+    running: Any
+    start: Any
+    favorites_retry_locks: Any
+    execute_favorites: Any
+    instance: Any
+    save: Any
+
+    @with_connection_scope
+    async def create(self, request: Request):
+        (application, project_for_tag, workspace, shared_remember, experimental,
+         shared_answer_delivery_visible, executions, entry_versions, records,
+         public_task_stream, request_memory_identity) = (
+            self.application, self.project_for_tag, self.workspace, self.shared_remember, self.experimental,
+            self.shared_answer_delivery_visible, self.executions, self.entry_versions, self.records,
+            self.public_task_stream, self.request_memory_identity)
+        body = await _json(request)
+        if body.get('scope_kind') == 'shared' and body.get('executor', 'builtin') != 'builtin':
+            raise HTTPException(409, 'shared_intent_not_available')
+        if body.get('executor', 'builtin') != 'builtin':
+            from backend.security.device_identity import server_mode
+            host = getattr(application.state, 'external_execution_host', None)
+            if server_mode(request) and (host is None or not host.server_available(body['executor'])):
+                raise HTTPException(409, 'external_host_isolation_unavailable')
+            server = request.scope.get('server')
+            if (not isinstance(server, (tuple, list)) or len(server) != 2
+                    or server[0] not in {'127.0.0.1', '::1'} or type(server[1]) is not int
+                    or not 1 <= server[1] <= 65535):
+                raise HTTPException(409, 'external_task_backend_unavailable')
+            previous = getattr(application.state, 'external_mcp_backend', tuple(server))
+            if previous != tuple(server):
+                raise HTTPException(409, 'external_task_backend_unavailable')
+            application.state.external_mcp_backend = tuple(server)
+        if set(body).difference({"project_id", "scope_kind", "thread_id", "text", "item_id", "item_ids", "intent", "continue_from", "executor", "context_ids"}):
+            raise HTTPException(400, "invalid_turn_fields")
+        attachment_ids(body)
+        from .turn_logical_scope import logical_scope
+        try:
+            logical_scope(body.get('scope_kind', 'personal'))
+        except ValueError:
+            raise HTTPException(400, 'invalid_scope_kind') from None
+        if 'intent' in body and not isinstance(body['intent'], str):
+            raise HTTPException(400, 'invalid_intent')
+        if body.get('scope_kind') == 'shared' and getattr(application.state, 'shared_query_factory', None) is None:
+            raise HTTPException(409, 'shared_scope_unavailable')
+        if body.get('scope_kind') == 'shared' and (body.get('intent') not in {None, 'ask', 'auto', 'do', 'remember'}
+                or attachment_ids(body) or 'item_ids' in body):
+            raise HTTPException(409, 'shared_intent_not_available')
+        if not isinstance(body.get("text", ""), str) or len(body.get("text", "")) > 60000:
+            raise HTTPException(400, "invalid_text")
+        if body.get('scope_kind') == 'shared' and parse_scope_tag(body.get('text', ''))[0]:
+            raise HTTPException(400, 'shared_scope_tag_unsupported')
+        project = _project(body.get('project_id', 'default'))
+        tag = parse_scope_tag(body.get('text', ''))[0]
+        if tag:
+            project = project_for_tag(tag)
+        for attachment in attachment_ids(body):
+            workspace.items.item_for(_project(attachment), project)
+        if body.get('executor', 'builtin') != 'builtin' and body.get('intent') != 'do':
+            raise HTTPException(400, 'invalid_executor_request')
+        key = request.headers.get('idempotency-key')
+        if body.get('scope_kind') == 'shared' and body.get('intent') == 'remember':
+            if any(field in body for field in ('item_id', 'continue_from', 'context_ids')):
+                raise HTTPException(409, 'shared_intent_not_available')
+            _text(body.get('text'), 'text')
+            shared_remember.validate_key(key)
+            shared_remember.query(project)
+        task_delivery = experimental.receipt_delivery(project)
+        delivery_guard = shared_answer_delivery_visible if body.get('scope_kind') == 'shared' else None
+        if body.get('intent') in {None, 'auto'}:
+            return await routed_response(executions, body, key, request.headers.get('accept'),
+                project_result=task_delivery.result, uncommitted_visible=delivery_guard)
+        intent = executions.completed_intent(body, key)
+        selections = {} if intent is not None else entry_versions()
+        if intent is None:
+            with override(**selections):
+                intent = body['intent'] if 'intent' in body else get('route')(route_intent, body.get('text', ''), bool(body.get('item_id')))
+        representation = negotiate_turn_response(request.headers.get("accept"), allow_stream=intent in {"ask", "do"})
+        async def execute_created(on_started=None, on_delta=None, on_frame=None):
+            with override(**selections):
+                if body.get('executor', 'builtin') != 'builtin':
+                    try:
+                        with request_memory_identity(request, application.state):
+                            result = await executions.run(body, key, on_started=on_started, on_delta=on_delta, on_frame=on_frame)
+                    except ValueError as error:
+                        if str(error) != 'external_server_identity_unavailable':
+                            raise
+                        raise HTTPException(409, 'external_host_identity_unavailable') from None
+                else:
+                    result = await executions.run(body, key, on_started=on_started, on_delta=on_delta, on_frame=on_frame)
+                bind_turn_id(result['turn']['id'])
+                return result
+        if representation == "sse":
+            if intent == 'do':
+                # 初次执行仍只接纳并启动一次受保护任务，运行回执不作为交付终态。
+                result = await execute_created()
+                turn = result['turn']
+                product = records.read('v2_turns', turn['id'])
+                execution = records.read(TASK_EXECUTIONS, turn['id'])
+                if product is None or execution is None:
+                    raise HTTPException(404, 'workbench_not_found')
+                accepted = {'turn': {key: turn[key] for key in
+                    ('id', 'thread_id', 'intent', 'user_text', 'created_at')},
+                    'request': execution.payload['request']}
+                response = public_task_stream(turn['id'], _project(product.payload['project_id']), 0, accepted=accepted)
+                response.headers['Vary'] = 'Accept'
+                return response
+            delivery = SSEDelivery(records, project_result=task_delivery.result, uncommitted_visible=delivery_guard)
+            return delivery.response(lambda started, delta, frame: execute_created(started, delta, frame))
+        result = await execute_created()
+        return JSONResponse(task_delivery.result(result), headers={"Vary": "Accept", "Cache-Control": "no-store"})
+
+    async def stop_turn(self, turn_id: str, body: dict):
+        records, view, workspace, application, record_stop, research = (
+            self.records, self.view, self.workspace, self.application, self.record_stop, self.research)
+        if set(body) != {'project_id'}:
+            raise HTTPException(400, 'invalid_turn_fields')
+        project, identity = _project(body['project_id']), _project(turn_id)
+        product = records.read('v2_turns', identity)
+        if (product is not None and product.payload.get('project_id') == project
+                and product.payload.get('intent') == 'ask' and view(product)['receipt']['ask'].get('error')):
+            raise HTTPException(409, 'turn_finished')
+        runtime = await run_in_threadpool(workspace.query.answer_turns._runtime)
+        try:
+            state, generation = await run_in_threadpool(runtime.product_stops.request, identity, project,
+                application.state.ai_turn_runner)
+        except ValueError as error:
+            if str(error) == 'workbench_not_found':
+                raise HTTPException(404, 'workbench_not_found') from None
+            if str(error) == 'turn_finished':
+                raise HTTPException(409, 'turn_finished') from None
+            raise
+        if product is not None:
+            record_stop(identity, project, generation)
+            if state == 'stopped' and product.payload['intent'] == 'do' and not product.payload['receipt']['do'].get('executor'):
+                await research.advance(identity, observe_stop_only=True)
+        return JSONResponse({'state': state}, status_code=202)
+
+    async def retry(self, turn_id: str, request: Request):
+        (scoped, view, running, shared_remember, start, favorites_retry_locks, execute_favorites,
+         workspace, records, instance, save) = (
+            self.scoped, self.view, self.running, self.shared_remember, self.start, self.favorites_retry_locks,
+            self.execute_favorites, self.workspace, self.records, self.instance, self.save)
+        body = await _json(request)
+        if set(body) != {"project_id"}:
+            raise HTTPException(400, "invalid_retry_fields")
+        project = _project(body["project_id"])
+        row = scoped("v2_turns", _project(turn_id), project)
+        current = view(row)
+        if row.payload["intent"] != "remember" or current["receipt"]["remember"]["state"] != "failed" or turn_id in running:
+            raise HTTPException(409, "turn_not_retryable")
+        item_id = row.payload["item_id"]
+        if current['scope_kind'] == 'shared':
+            saved, run_id = shared_remember.retry(row)
+            start(turn_id, project, item_id, run_id, shared=True)
+            return view(saved)
+        if item_id is None and current['receipt']['remember'].get('error') == 'favorites_discovery_failed':
+            async with favorites_retry_locks.setdefault(turn_id, asyncio.Lock()):
+                latest = scoped('v2_turns', turn_id, project)
+                if latest.payload['receipt']['remember']['state'] != 'failed' or latest.payload['item_id'] is not None:
+                    raise HTTPException(409, 'turn_not_retryable')
+                result = await execute_favorites({'project_id': project, 'thread_id': latest.payload['thread_id'], 'text': latest.payload['user_text'], 'intent': 'remember'}, replace_turn=turn_id)
+                return result['turn']
+        workspace.items.item_for(item_id, project)
+        run_id = uuid4().hex
+        with records.begin() as tx:
+            tx.put("v2_turns", turn_id, {**row.payload, "instance": instance, "run_id": run_id}, expected_revision=row.revision)
+            tx.commit()
+        current["receipt"]["remember"].update(state="processing", error=None)
+        save(turn_id, current["receipt"], run_id=run_id)
+        start(turn_id, project, item_id, run_id)
+        return current

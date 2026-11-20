@@ -5,14 +5,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from backend.shared.deployment import runtime_backup_roots
+from backend.shared.restore_preview import RestorePreviewError
 from core.storage_provider.vault_operational_recovery import load_vault_recovery_operation
 
 from .runtime_recovery import load_runtime_recovery_operation, recovery_operation_kind
-from .v2.policies import get
-
-
-class RestorePreviewError(ValueError):
-    pass
+from .v2.policies import PINNED_VERSIONS, get
 
 
 @dataclass
@@ -36,7 +33,7 @@ class RuntimeRestorePreviews:
         self.identity_for = identity_for
         self.operations = runtime_backup_roots(self.root)[2]
         self.daily = application.state.memory_daily_jobs
-        self.policy = get('restore_preview', version='@1')()
+        self.policy = get('restore_preview', version=PINNED_VERSIONS['restore_preview']['version'])()
         self.current = None
         self._handed_off = {}
         application.router.on_shutdown.append(self.close)

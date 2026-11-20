@@ -5,7 +5,7 @@ from uuid import uuid4
 from backend.recognition import RecognitionConflict
 from ..workspace_contracts import _now
 from .multipart import part_state, part_finished, grouped_remember
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .route_reuse import dependency_parent
 from .turn_execution import TurnExecutionService, safe_failure, _REQUEST_KEY
 
@@ -185,7 +185,7 @@ class RouteCorrections:
                 for original in originals:
                     for member in original['source_members']:
                         capture_member_lineage(self.records, tx, member)
-            plan = get('route_correction', version='@2')(originals, parts)
+            plan = get('route_correction', version=PINNED_VERSIONS['route_correction_plan']['version'])(originals, parts)
             if self.remember_binding_factory is None and any(plan['parts'][index]['intent'] == 'remember'
                     and not plan['parts'][index]['attachment_aggregate'] for index in plan['affected']):
                 raise RecognitionConflict('route_correction_remember_owner_unavailable')

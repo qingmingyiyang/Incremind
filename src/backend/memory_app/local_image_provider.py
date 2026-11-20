@@ -6,7 +6,7 @@ from pathlib import Path
 from core.product_core.local_ocr_provider import LocalCommandImageOcrAdapter
 from core.product_core.local_ocr_provider_settings import GetLocalOcrProviderSettings, _runtime_command
 from core.product_core.rapidocr_provider import RapidOcrImageAdapter
-from .workspace_audio import build_rebuild_object_store
+from .rebuild_storage import build_rebuild_object_store
 
 
 def _settings_store(runtime_root):

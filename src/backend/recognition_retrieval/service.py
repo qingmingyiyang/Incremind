@@ -19,6 +19,7 @@ from typing import Protocol
 
 import numpy as np
 
+from backend.recognition.contracts import RecognitionConflict
 from core.storage_provider.observability import stage, observe_connection
 
 
@@ -42,6 +43,30 @@ _MIN_KEYWORD_SCORE = 0.10
 
 class RecognitionRetrievalError(ValueError):
     """Raised for caller input that cannot safely be used for retrieval."""
+
+
+class RenderedEmbeddingBatch:
+    # 沿原检索器规范化比较缓存输入，原文与坐标仍保留在候选里。
+    def __init__(self, entries):
+        normalized = [_entry(entry) for entry in entries]
+        self._entries = {entry.id: entry for entry in normalized}
+        if len(self._entries) != len(entries):
+            raise RecognitionConflict('shared_rendered_input_batch_changed')
+        self._seen, self._missing = set(), []
+
+    def observe(self, entry, cached):
+        expected = self._entries.get(entry.id)
+        if (expected is None or entry.id in self._seen
+                or any(getattr(entry, field) != getattr(expected, field)
+                    for field in ('id', 'revision', 'project_id', 'content'))):
+            raise RecognitionConflict('shared_rendered_input_batch_changed')
+        self._seen.add(entry.id)
+        if cached is None:
+            self._missing.append(entry.id)
+
+    @property
+    def missing_ids(self):
+        return tuple(self._missing)
 
 
 class EmbeddingProvider(Protocol):

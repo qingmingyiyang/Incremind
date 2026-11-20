@@ -20,6 +20,18 @@ _MAX_TEXT = 60000
 _PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")
 
 
+class SharedProjectError(ValueError):
+    def __init__(self, code, *, status=400, operation_id=None):
+        super().__init__(code)
+        self.status, self.operation_id = status, operation_id
+
+
+def segment(value):
+    if not isinstance(value, str) or not _PROJECT.fullmatch(value):
+        raise SharedProjectError('shared_identity_invalid')
+    return value
+
+
 async def _json(request: Request) -> dict:
     try:
         body = await request.json()

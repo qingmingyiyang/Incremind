@@ -20,6 +20,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
+if __name__ == '__main__' and '--strength-cases' in sys.argv:
+    from tools.strength_eval import main as strength_main
+    strength_main(sys.argv[1:])
+    raise SystemExit(0)
+
 from backend.memory_app.document_recognition import ensure_document_experience
 from backend.memory_app.recall_preferences import set_preference
 from backend.memory_app.workspace_query import WorkspaceQuery
@@ -708,6 +713,9 @@ def replay(root, *, policies, now=None, k=5):
 
 
 def main(argv=None):
+    if argv is not None and '--strength-cases' in argv:
+        from tools.strength_eval import main as strength_main
+        return strength_main(argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--label", default="baseline")
     parser.add_argument("--output", type=Path)

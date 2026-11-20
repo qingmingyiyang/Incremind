@@ -13,7 +13,7 @@ it('shows typed counts and reviews the actual proposal revision without manual c
   if(path.pathname.endsWith('/accept')) pending=false;
   return {ok:true,json:async()=>value};
  }));
- render(<InsightLinks projectId="alpha" insightId="recognition-one" insights={[{id:'recognition-two',text:'邻居认识'}]}/>);
+ render(<InsightLinks projectId="alpha" insightId="recognition-one" insightsProjectId="alpha" insights={[{id:'recognition-two',text:'邻居认识'}]}/>);
  fireEvent.click(await screen.findByRole('button',{name:'支持 1'}));
  expect(await screen.findByText('邻居认识')).toBeTruthy();
  await waitFor(()=>expect(screen.getByRole('button',{name:'确认连接'}).disabled).toBe(false));

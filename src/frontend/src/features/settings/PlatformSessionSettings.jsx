@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Row, StatusDot, Icon } from '../../shared/ui';
+import { Row, StatusDot, Icon, Button } from '../../shared/ui';
 import { userStorageKey } from '../../shared/api/deviceTransport';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
 import { platformSessionApi } from './platformSessionApi';
+import { xiaohongshuLoginCommand } from './platformLoginCommand';
 import { beginCredentialDraft, completeCredentialDraft, editCredentialDraft, receiveCredentialDraft, reviewCredentialDraft, submitCredentialDraft } from './credentialDraft';
 import './PlatformSessionSettings.css';
 
 const names = { bilibili: 'B站', xiaohongshu: '小红书' };
 const states = { waiting: '待扫码', scanned: '待确认', expired: '已过期', saved: '已保存' };
-export function PlatformSessionSettings({ api = platformSessionApi }) {
+export function PlatformSessionSettings({ api = platformSessionApi, openPlatform }) {
   const [space, setSpace] = useState(() => userStorageKey('platform-sessions'));
   useEffect(() => {
     const changed = () => setSpace(userStorageKey('platform-sessions'));
@@ -19,19 +20,23 @@ export function PlatformSessionSettings({ api = platformSessionApi }) {
       window.removeEventListener('chriptmas-device-required', changed);
     };
   }, []);
-  return <PlatformRows key={space} api={api} space={space}/>;
+  return <PlatformRows key={space} api={api} space={space} openPlatform={openPlatform}/>;
 }
 
-function PlatformRows({ api, space }) {
+function PlatformRows({ api, space, openPlatform }) {
   const gate = useRequestScope(space), scope = gate.scope;
   const [rows, setRows] = useState(null), [open, setOpen] = useState(null);
   const [error, setError] = useState(''), [reading, setReading] = useState(false), [readError, setReadError] = useState(false);
   const [busy, setBusy] = useState(false), [login, setLogin] = useState(null), [refresh, setRefresh] = useState(0);
   const [method, setMethod] = useState('import'), [session, setSession] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const command = xiaohongshuLoginCommand(globalThis.electronAPI?.backendBaseUrl || globalThis.location?.href);
   const selected = rows?.find(row => row.platform === open), draftScope = `${space}:${open || ''}:${session}`, revision = selected?.revision ?? 0;
   const [draft, setDraft] = useState(() => beginCredentialDraft(draftScope, revision, { content: '' }));
   const currentDraft = receiveCredentialDraft(draft, draftScope, revision, { content: '' }), content = currentDraft.fields.content;
   const writer = useRef(null);
+  // 从设置首屏的扫码登录网站进入时，读到状态后展开该网站一行并把焦点放到扫码登录
+  const pendingOpen = useRef(openPlatform), focusScan = useRef(false), scanButton = useRef(null);
   const current = token => userStorageKey('platform-sessions') === space && gate.isCurrent(token);
   useEffect(() => { setDraft(old => receiveCredentialDraft(old, draftScope, revision, { content: '' })); }, [draftScope, revision]);
   useEffect(() => {
@@ -94,17 +99,48 @@ function PlatformRows({ api, space }) {
   }
   function toggle(platform) {
     if (busy) return;
+    setCopied(false);
     const next = open === platform ? null : platform;
     setDraft(beginCredentialDraft(`${space}:${next || ''}:${session + 1}`, rows.find(row => row.platform === next)?.revision ?? 0, { content: '' }));
     setSession(old => old + 1); setOpen(next);
   }
+  async function copyCommand() {
+    if (!command) return;
+    const token = gate.issue('copy-command', scope);
+    if (!token || !current(token)) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      if (current(token)) { setCopied(true); setError(''); }
+    } catch {
+      if (current(token)) setError('复制未完成 · 重试');
+    }
+  }
+  useEffect(() => {
+    if (!rows || !pendingOpen.current) return;
+    const target = rows.find(row => row.platform === pendingOpen.current);
+    pendingOpen.current = null;
+    if (target && open !== target.platform) { focusScan.current = true; toggle(target.platform); }
+  }, [rows]);
+  useEffect(() => {
+    if (!focusScan.current || !scanButton.current) return;
+    focusScan.current = false;
+    const target = scanButton.current.disabled ? scanButton.current.parentElement.querySelector('[aria-label="Cookie导入方式"]') : scanButton.current;
+    target?.focus();
+    target?.scrollIntoView?.({ block: 'nearest' });
+  }, [open]);
   return <div className="platform-sessions settings-card">
-    {error && <p role="alert">{error} <button type="button" disabled={busy} onClick={() => { setError(''); setRefresh(old => old + 1); }}>刷新</button></p>}
+    {error && <p role="alert">{error} <Button variant="link" disabled={busy} onClick={() => { setError(''); setRefresh(old => old + 1); }}>刷新</Button></p>}
     {!rows ? <span role="status">读取中</span> : rows.map(row => <section className="settings-item" key={row.platform}>
       <Row dot={<span className="settings-glyph"><Icon name="link" size={18}/></span>} title={<span>{names[row.platform]}</span>} sub={<span aria-hidden="true" className="settings-model-summary"><StatusDot state={row.saved ? 'done' : 'unverified'}/>{row.saved ? '已保存' : '未保存'}</span>} expanded={open === row.platform} onOpen={() => toggle(row.platform)} trailing={<><span className="settings-accessible-summary" role="status" aria-label={`${names[row.platform]} · ${row.saved ? '已保存' : '未保存'}`}/><button type="button" className="settings-chevron" aria-label="展开" aria-expanded={open === row.platform} title="本地保存状态；网站仍可能要求重新登录" onClick={() => toggle(row.platform)}><Icon name="chevron-down" size={16}/></button></>}/>
       {open === row.platform && <div className="settings-expand">
+        {row.platform === 'xiaohongshu' && command && <div className="platform-session-command">
+          <label>电脑命令<input aria-label="小红书电脑登录命令" readOnly value={command}
+            onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()}/></label>
+          <Button variant="outline" aria-label={copied ? '已复制' : '复制命令'} title={copied ? '已复制' : '复制命令'} onClick={copyCommand}>
+            <Icon name={copied ? 'check' : 'copy'} size={16}/></Button>
+        </div>}
         <div className="settings-modes" role="group" aria-label="登录方式">
-          <button type="button" aria-pressed={method === 'qr'} disabled={busy || !row.qr_available} title={row.qr_available ? '显示网站真实登录码；用对应 App 扫码确认' : '扫码环境未就绪，可先导入 Cookie'} onClick={() => { setMethod('qr'); run(async (signal, token) => {
+          <button ref={scanButton} type="button" aria-pressed={method === 'qr'} disabled={busy || !row.qr_available} title={row.qr_available ? '显示网站真实登录码；用对应 App 扫码确认' : '扫码环境未就绪，可先导入 Cookie'} onClick={() => { setMethod('qr'); run(async (signal, token) => {
             await cancel(signal, token);
             if (!current(token)) return;
             const result = await api.start(row.platform, signal);

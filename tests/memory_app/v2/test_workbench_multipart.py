@@ -6,8 +6,10 @@ import time
 
 import pytest
 
-from tests.memory_app.v2.test_workbench_ask import env, publish
-from tests.memory_app.v2.test_workbench_do import env as do_env
+from tests.memory_app.v2.test_workbench_ask import env as env, publish
+from tests.memory_app.v2 import test_workbench_do as workbench_do
+
+do_env = workbench_do.env
 
 
 def _context(client):
@@ -420,7 +422,7 @@ def test_three_parts_run_independently_then_pass_the_answer_to_task(do_env):
 def test_situation_is_optional_bounded_and_only_for_generation_parts():
     from backend.memory_app.v2.route import validate_route_output
     text = '预算多少？'
-    part = {'intent': 'ask', 'span': text, 'instruction': None, 'depends_on': []}
+    part = {'intent': 'ask', 'span': text, 'instruction': None, 'depends_on': [], 'data_operation': None}
     plain = validate_route_output(text, {'parts': [part]})
     planned = validate_route_output(text, {'parts': [{**part, 'situation': '财务规划 初稿'}]})
     assert planned.parts[0].situation == '财务规划 初稿'

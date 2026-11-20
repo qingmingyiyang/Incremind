@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Composer, Receipt, InsightChip, ProgressDots, StatusDot, CitedAnswer, LayerBadges, FocusPanel, ConversationSharePreview, MarkdownBody, Icon } from '../../shared/ui';
+import { Button, Composer, Receipt, InsightChip, ProgressDots, StatusDot, CitedAnswer, LayerBadges, FocusPanel, ConversationSharePreview, MarkdownBody, Icon } from '../../shared/ui';
 import { readStoredJson, writeStoredJson, removeStoredItem } from '../../shared/lib/browserStorage';
 import { OutcomeFreshness } from '../../shared/ui/OutcomeFreshness';
-import { userStorageKey, deviceIdentity, isDeviceIdentity, readDeviceCredential } from '../../shared/api/deviceTransport';
+import { userStorageKey, deviceIdentity, isDeviceIdentity } from '../../shared/api/deviceTransport';
+import { clientCapabilities } from '../../shared/lib/clientCapabilities';
 import { useRequestScope } from '../../shared/lib/useRequestScope';
 import { answerWithoutCitationMarks } from '../../shared/ui/CitedAnswer';
 import { createConversationSnapshot } from '../../shared/lib/conversationSnapshot';
@@ -18,8 +19,10 @@ import { sharedRememberResult, useSharedRemember } from '../shared-projects/useS
 import { sharedTaskAcceptance, sharedTaskCommandResult, sharedTaskNotReceived, useSharedTaskSubmission } from '../shared-projects/useSharedTaskSubmission';
 import { useSharedInspirations } from '../shared-projects/useSharedInspirations';
 import { SharedInspirationReceipts } from '../shared-projects/SharedInspirationReceipts';
+import { SharedRequestState } from '../shared-projects/SharedRequestState';
 import { workbenchApi, workbenchErrorMessage } from './workbenchApi';
 import { libraryApi } from '../library/libraryApi';
+import { SkillImportPanel } from '../library/SkillImportPanel';
 import { ContextPanel } from './ContextPanel';
 import { CitationBody } from './CitationBody';
 import { WorkbenchDraftPanel } from './WorkbenchDraftPanel';
@@ -34,8 +37,15 @@ import { LexiconChangeReceipt } from './LexiconChangeReceipt';
 import { RouteCorrectionPanel } from './RouteCorrectionPanel';
 import { GroupedRememberReceipt } from './GroupedRememberReceipt';
 import { WorkbenchHome } from './WorkbenchHome';
+import { firstAskTurn } from './firstAskTurn';
+import { streamIntervention, withStreamStatus } from './streamIntervention';
+import { FirstInsightReview, FirstModelConnection, generationSourceAllowed, useFirstUseHint } from './FirstUseReceipt';
+import { MediaEgressReceipt } from './MediaEgressReceipt';
+import { PlatformLoginReceipt } from './PlatformLoginReceipt';
+import { mediaAcquisition } from './mediaAcquisition';
+import sampleText from '../../../../../samples/agent-methods.md?raw';
 import { WorkbenchHistory } from './WorkbenchHistory';
-import { ExternalExecutorButton, ExternalExecutorPicker, useExternalExecutor, EXECUTOR_LABELS } from './ExternalExecutorPicker';
+import { ExternalExecutorPicker, useExternalExecutor, EXECUTOR_LABELS } from './ExternalExecutorPicker';
 import { DocumentPlacement } from '../library/DocumentPlacement';
 import { InboxFiling } from '../library/InboxFiling';
 import { OutcomeVersion } from './OutcomeChanges';
@@ -163,9 +173,10 @@ function TaskRetryAction({ task, turn, projectId, scope, disabled, onRetry, shar
 const WorkbenchTurn = memo(function WorkbenchTurn({ turn, turnId, projectId, errorProjectId = projectId, shareQuestion = turn.user_text, displayOwner, scope, reviewing, continuing, streamText, streamStatus, streamProgress, actions, interventionThread, onInterventionDraft }) {
   const { review, retry, continueTurn, openOutput, openCitation, openShare, redoOutput, chooseOutput, closeOutput, closeCitation,
     setTracePanel, setDraftPanel, setSession, onNavigate, openSettings, askElsewhere, projects, sending, refreshPlacement, setError, stopTurn, stops,
-    saveAnswerOutcome, savingOutcome, openCorrection, generationMissing } = actions;
+    saveAnswerOutcome, savingOutcome, openCorrection, generationMissing, firstModel, firstInsight, firstHistory, firstAsk } = actions;
   const [copied, setCopied] = useState(false), copyTimer = useRef(null), currentScope = useRef(scope), alive = useRef(true);
   const [more, setMore] = useState(false), moreButton = useRef(null);
+  const [firstDetails, setFirstDetails] = useState(false);
   currentScope.current = scope;
   useEffect(() => { alive.current = true; setCopied(false); return () => { alive.current = false; clearTimeout(copyTimer.current); }; }, [scope]);
   if (actions.readOnly) {
@@ -212,7 +223,7 @@ const WorkbenchTurn = memo(function WorkbenchTurn({ turn, turnId, projectId, err
         ? <span className="ui-count" aria-label="原结果已替换">已替换</span> : null;
       if (turn.intent === 'multi') {
         const parts = turn.receipt.parts || [];
-        return <article key={turn.id} id={`workbench-${turn.id}`} tabIndex={-1} className={turn.id === turnId ? 'is-target' : ''}>{turn.user_text && <div className="workbench-bubble">{displayScopedText(turn.user_text)}</div>}
+        return <article key={turn.id} id={`workbench-${turn.id}`} tabIndex={-1} className={turn.id === turnId ? 'is-target' : ''}>{turn.user_text && <div className="workbench-bubble" data-user-content="">{displayScopedText(turn.user_text)}</div>}
           <div className="workbench-parts" aria-label="拆分">{parts.map(part => <span key={part.index} title={part.span}><Icon name={part.intent} size={12}/>{ACTION_LABELS[part.intent]} · {part.span.length > 12 ? part.span.slice(0, 12) + '…' : part.span}</span>)}{!parts.length && <span role="status">已移除全部部分</span>}{replacement}{correctionAction && <span className="workbench-turn-route">{correctionAction}</span>}{!!redoItems.length && moreMenu(redoItems)}</div>
           {parts.map(part => part.receipt?.remember?.items
             ? <GroupedRememberReceipt key={part.index} value={part.receipt.remember} renderRemember={(id, receipt, item) => <WorkbenchTurn turn={{ ...turn, id, intent: 'remember', user_text: null, receipt: { remember: receipt } }} displayOwner={turn.id} shareQuestion={part.span} turnId={turnId} projectId={item.project_id || part.project_id || projectId} scope={scope} reviewing={reviewing} continuing={continuing} actions={actions}/>}/>
@@ -223,6 +234,7 @@ const WorkbenchTurn = memo(function WorkbenchTurn({ turn, turnId, projectId, err
         </article>;
       }
       const memory = turn.receipt.remember, inspiration = turn.receipt.inspiration, ask = turn.receipt.ask;
+      const acquisition = mediaAcquisition(memory?.acquisition_method);
       const savedTask = turn.receipt.do;
       const task = savedTask && streamProgress && savedTask.executor === streamProgress.usage.source
         ? { ...savedTask, external_progress: streamProgress, external_usage: streamProgress.usage } : savedTask;
@@ -244,6 +256,10 @@ const WorkbenchTurn = memo(function WorkbenchTurn({ turn, turnId, projectId, err
       const memoryFailed = memory?.state === 'failed';
       const modelMissing = memory?.error === 'model_not_configured';
       const currentModelMissing = generationMissing && failedOriginal(turn.receipt);
+      const connectFirst = firstModel?.turnId === turn.id;
+      const reviewFirst = firstInsight?.turnId === turn.id && !connectFirst;
+      const firstReceipt = connectFirst || reviewFirst;
+      const quietReceipt = firstReceipt || turn.id === firstAsk || Boolean(inspiration?.insight || memoryFailed && memorySaved);
       const openOriginal = () => {
         closeOutput(); closeCitation(); setTracePanel(null); setDraftPanel({ scope, projectId, itemId: memory.item_id });
       };
@@ -253,30 +269,53 @@ const WorkbenchTurn = memo(function WorkbenchTurn({ turn, turnId, projectId, err
       const canSaveOutcome = turn.intent === 'ask' && typeof ask?.answer === 'string' && Boolean(ask.answer.trim())
         && !ask.error && !ask.interruption;
       const savingThisOutcome = savingOutcome?.project === projectId && savingOutcome.turnId === turn.id;
-      const shareMenu = moreMenu(<><button type="button" role="menuitem" disabled={!shareable} title={shareable ? undefined : '完成后分享'} onClick={() => { setMore(false); moreButton.current?.focus(); openShare({ ...turn, user_text: shareQuestion }, projectId); }}>分享</button>{canSaveOutcome && <button type="button" role="menuitem" disabled={sending || continuing || Boolean(savingOutcome)} onClick={() => { setMore(false); moreButton.current?.focus(); saveAnswerOutcome(turn, projectId); }}>{savingThisOutcome ? '保存中' : '存为成果'}</button>}{redoItems}</>);
+      const openDraft = () => { closeOutput(); closeCitation(); setTracePanel(null); setDraftPanel({ scope, projectId, documentId: memory.document_id, itemId: memory.item_id }); };
+      const firstReceiptActions = firstReceipt && <>{[
+        ['全部对话', firstHistory.open], ['新对话', firstHistory.start],
+        ...(connectFirst ? [['打开原件', openOriginal], ['重试整理', () => retry(turn, projectId)]] : [
+          ...(memory.document_id ? [['打开整理稿', openDraft]] : memorySaved ? [['打开原件', openOriginal]] : []),
+          ['更多认识', () => setFirstDetails(true)],
+          ...(memoryFailed ? [['重试', () => retry(turn, projectId)]] : []),
+          ['逐条确认', () => onNavigate?.('library', { project_id: firstInsight.projectId, layer: 'insight', review: '1' })]]),
+        ...(correctionAction ? [['纠正分段', () => openCorrection(turn, projectId)]] : []),
+      ].map(([label, open]) => <Button variant="link" key={label} role="menuitem" disabled={continuing || sending}
+        onClick={() => { setMore(false); open(); }}>{label}</Button>)}</>;
+      const shareMenu = moreMenu(<>{firstReceiptActions}{quietReceipt && !firstReceipt && <>
+        {correctionAction && <Button variant="link" role="menuitem" disabled={sending} onClick={() => { setMore(false); openCorrection(turn, projectId); }}>纠正分段</Button>}
+        {memoryFailed && memorySaved && !memory.document_id && <Button variant="link" role="menuitem" onClick={() => { setMore(false); openOriginal(); }}>打开原件</Button>}
+      </>}<button type="button" role="menuitem" disabled={!shareable} title={shareable ? undefined : '完成后分享'} onClick={() => { setMore(false); moreButton.current?.focus(); openShare({ ...turn, user_text: shareQuestion }, projectId); }}>分享</button>{canSaveOutcome && <button type="button" role="menuitem" disabled={sending || continuing || Boolean(savingOutcome)} onClick={() => { setMore(false); moreButton.current?.focus(); saveAnswerOutcome(turn, projectId); }}>{savingThisOutcome ? '保存中' : '存为成果'}</button>}{redoItems}</>);
       return <article key={turn.id} id={`workbench-${displayOwner ? displayOwner + '-' : ''}${turn.id}`} tabIndex={-1} className={turn.id === turnId ? 'is-target' : ''}>
-        {turn.user_text && <div className="workbench-bubble">{displayScopedText(turn.user_text)}</div>}
+        {turn.user_text && <div className="workbench-bubble" data-user-content="">{displayScopedText(turn.user_text)}</div>}
         <Receipt kind={turn.intent} reminder={turn.receipt.reminder} onNavigate={onNavigate}>
-        {turn.user_text && <div className="workbench-turn-route"><span>{turn.receipt.reminder ? '提醒' : ACTION_LABELS[turn.intent]}</span>{correctionAction}</div>}
+        {turn.user_text && !quietReceipt && <div className="workbench-turn-route"><span>{turn.receipt.reminder ? '提醒' : ACTION_LABELS[turn.intent]}</span>{correctionAction}</div>}
         {task && !externalTask && <LexiconChangeReceipt projectId={projectId} turnId={turn.id} task={task}
           onUpdated={updated => setSession(current => current.project === projectId
             ? { ...current, turns: replaceReceiptTurn(current.turns, updated) } : current)}/>}
         {memory ? <>
-          <div className="workbench-receipt-title"><StatusDot state={memory.state}/><span className="workbench-memory-title" title={memory.title}>{memory.title}</span><ProgressDots {...memory.progress} running={memory.state === 'processing'} title="原件 · 正文 · 整理 · 入库"/>{memory.document_id && <button type="button" aria-label="打开整理稿" onClick={() => { closeOutput(); closeCitation(); setTracePanel(null); setDraftPanel({ scope, projectId, documentId: memory.document_id, itemId: memory.item_id }); }}>整理稿 ↗</button>}</div>
-          {memorySaved && !memory.document_id && <div className="workbench-original-status"><span role="status">原件已保存</span><button type="button" onClick={openOriginal}>打开原件</button></div>}
-          {memoryFailed && <div className="workbench-original-status">
-            {modelMissing ? <><span role="alert">整理待配置</span><button type="button" onClick={() => openSettings('model', errorProjectId)}>配置模型</button></>
-              : <><WorkbenchError error={memory.error || 'processing_failed'} fallback={memory.document_id ? '处理未完成' : '整理未完成'} projectId={errorProjectId} onSettings={openSettings}/><button type="button" disabled={sending || continuing} onClick={() => retry(turn, projectId)}>{memory.document_id ? '重试' : '重试整理'}</button>
-                {currentModelMissing && <><span>当前模型未配置</span><button type="button" onClick={() => openSettings('model', errorProjectId)}>配置模型</button></>}</>}
-          </div>}
-          <DocumentPlacement projectId={projectId} projects={projects} row={{...memory,revision:memory.document_revision}}
-            allowShared={actions.allowSharedFiling} onNavigate={onNavigate} onChanged={refreshPlacement} onError={setError}/><div className="workbench-insights">{memory.insights.map(insight => chip(insight, memory.filing?.state === 'filed' && memory.filing.target_scope_kind !== 'shared' ? memory.filing.target_project_id : undefined))}{!!memory.related.length && <span className="workbench-related-count" title={memory.related.map(entry => entry.text).join('\n')}>∞ {memory.related.length}</span>}</div>
+          <div className="workbench-receipt-title"><StatusDot state={memory.state}/><span className="workbench-memory-title" title={memory.title} data-user-content="">{memory.title}</span>{acquisition && <span className="workbench-media-method" title={acquisition.description} aria-label={acquisition.description}>{acquisition.text}</span>}<ProgressDots {...memory.progress} running={memory.state === 'processing'} title="原件 · 正文 · 整理 · 入库"/>{memory.document_id && !reviewFirst && <button type="button" aria-label="打开整理稿" onClick={openDraft}>整理稿 ↗</button>}</div>
+          <PlatformLoginReceipt turn={turn} projectId={projectId} retry={retry} disabled={sending || continuing} onNavigate={onNavigate}>
+          {connectFirst && <FirstModelConnection settings={firstModel.settings} turn={turn} projectId={projectId} retry={retry} disabled={sending || continuing} hint={firstModel.hint}/>}
+          {!firstReceipt && memorySaved && !memory.document_id && !memoryFailed && <div className="workbench-original-status"><Button variant="link" onClick={openOriginal}>打开原件</Button></div>}
+          {!connectFirst && memoryFailed && !reviewFirst && <MediaEgressReceipt turn={turn} projectId={projectId} retry={retry} disabled={sending || continuing}>
+            <div className="workbench-original-status">
+              {modelMissing || currentModelMissing ? <Button variant="outline" title="整理待配置" onClick={() => openSettings('model', errorProjectId)}>配置模型</Button>
+                : <><WorkbenchError error={memory.error || 'processing_failed'} fallback={memory.document_id ? '处理未完成' : '整理未完成'} projectId={errorProjectId} onSettings={openSettings}/><Button variant="link" disabled={sending || continuing} onClick={() => retry(turn, projectId)}>重试</Button></>}
+            </div>
+          </MediaEgressReceipt>}
+          </PlatformLoginReceipt>
+          {reviewFirst && <FirstInsightReview insight={firstInsight.insight} projectId={firstInsight.projectId} review={review} disabled={sending || continuing} hint={firstInsight.hint}/>}
+          {(!reviewFirst || firstDetails) && <DocumentPlacement projectId={projectId} projects={projects} row={{...memory,revision:memory.document_revision}}
+            allowShared={actions.allowSharedFiling} onNavigate={onNavigate} onChanged={refreshPlacement} onError={setError}/>}
+          {(!reviewFirst || firstDetails) && <div className="workbench-insights">{memory.insights.filter(insight => !reviewFirst || insight.id !== firstInsight.insight.id).map(insight => chip(insight, memory.filing?.state === 'filed' && memory.filing.target_scope_kind !== 'shared' ? memory.filing.target_project_id : undefined))}{!!memory.related.length && <span className="workbench-related-count" title={memory.related.map(entry => entry.text).join('\n')}>∞ {memory.related.length}</span>}</div>}
         </> : ask ? <>
           {stopControl && <div className="workbench-receipt-title">{stopControl}</div>}
           <CitedAnswer answer={ask.answer ?? ask.partial ?? ''} citations={ask.citations} unverifiedSpans={ask.unverified_claim_spans} onOpenCitation={openCitation} citationHref="#workbench-citation" onCopyAnswer={() => recordCopy()}/><div className="workbench-ask-layers"><LayerBadges layers={ask.layers} onOpenTrace={activeLayer => { closeOutput(); closeCitation(); setTracePanel({ scope, projectId, ask, activeLayer }); }}/>{suggestedQuestion && <span className="ui-layer-badges workbench-elsewhere"><button type="button" disabled={sending} onClick={() => askElsewhere(suggestedQuestion, hint)}>带到 {hintLabel} 提问</button></span>}<button type="button" className="workbench-answer-copy" aria-label="复制回答" title="复制" onClick={copyAnswer}><Icon name={copied ? 'check' : 'copy'} size={14}/></button></div>
         </> : task ? <>
           <div className="workbench-receipt-title workbench-task-title"><StatusDot state={['researching', 'preparing', 'running'].includes(task.state) ? 'processing' : task.state === 'waiting_approval' ? 'pending' : task.state}/>
-            <span className="workbench-memory-title" title={task.title}>{task.title}</span>{taskHasOutcome && <button type="button" className="workbench-primary" onClick={() => openOutput(task, projectId)}>打开成果</button>}{stopControl}</div>
+            <span className="workbench-memory-title" title={task.title}>{task.title}</span>
+            {task.progress && <ProgressDots {...task.progress} running={['researching', 'preparing', 'running'].includes(task.state)}
+              title={task.progress.total === 3 ? '拆活 · 干活 · 汇总' : '研究 · 准备 · 批准 · 成果'}/>}
+            {taskHasOutcome && <button type="button" className="workbench-primary" onClick={() => openOutput(task, projectId)}>打开成果</button>}{stopControl}</div>
           <div className="workbench-task-meta"><span role="status">{taskPhase(task)}</span><OutcomeVersion version={task.continues?.version}/>
             {externalTask && EXECUTOR_LABELS[task.executor] && <span>来自 {EXECUTOR_LABELS[task.executor]}</span>}
             {task.fallback_new && <span className="ui-count">新写一篇</span>}
@@ -323,28 +362,89 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
   const isShared = scopeKind === 'shared';
   const projectScope = !scopeError && currentProjectScope?.id === projectId && currentProjectScope.membership === 'active'
     ? currentProjectScope : null;
-  const allowExternalExecutor = !isShared && !readDeviceCredential()?.mobile;
+  const capabilities = clientCapabilities();
+  const allowExternalExecutor = !isShared && capabilities.externalAgent;
   const externalExecutor = useExternalExecutor(projectId, { enabled: allowExternalExecutor });
   const gate = useWorkbenchScope(`${scopeKind}:${projectId}:${threadId || ''}:${turnId || ''}`), scope = gate.scope;
   const [session, setSession] = useState({ scope: threadId || turnId ? null : scope, project: projectId, threads: [], id: null, turns: [] });
   const sessionReady = session.scope === scope && session.project === projectId;
   const visible = sessionReady ? session : { threads: [], id: null, turns: [] };
-  const hasFailedOriginal = !isShared && visible.turns.some(turn => failedOriginal(turn.receipt));
+  const [firstImport, setFirstImport] = useState(null);
+  const importingSkills = firstImport?.scope === scope ? firstImport : null;
+  const firstImportReturn = useRef(null);
+  const closeFirstImport = panel => {
+    firstImportReturn.current = panel;
+    setFirstImport(value => value === panel ? null : value);
+  };
+  useEffect(() => {
+    if (importingSkills || !firstImportReturn.current) return;
+    const panel = firstImportReturn.current;
+    firstImportReturn.current = null;
+    // 主区恢复可交互后归还焦点，避免隐藏期间的面板卸载影响入口。
+    if (panel.scope === scope && gate.isScopeCurrent(scope)) panel.restoreFocus();
+  }, [importingSkills, scope]);
+  const firstAskKey = userStorageKey('first-ask');
+  const rememberedAsk = readStoredJson(firstAskKey).value;
+  const matchingAsk = typeof rememberedAsk?.turn_id === 'string' && rememberedAsk.turn_id.length > 0
+    && rememberedAsk?.project_id === projectId && rememberedAsk?.thread_id === visible.id;
+  const firstAsk = isShared ? null : rememberedAsk
+    ? matchingAsk ? firstAskTurn(visible.threads, visible.turns, rememberedAsk.turn_id) : null
+    : firstAskTurn(visible.threads, visible.turns);
+  useEffect(() => {
+    if (!firstAsk || !visible.id || !gate.isScopeCurrent(scope) || readStoredJson(firstAskKey).value) return;
+    writeStoredJson(firstAskKey, { project_id: projectId, thread_id: visible.id, turn_id: firstAsk });
+  }, [firstAsk, firstAskKey, projectId, visible.id, scope]);
+  const firstRemember = visible.threads.length === 1 && visible.turns.length === 1 ? visible.turns[0] : null;
+  const firstMemory = firstRemember?.receipt.remember;
+  const firstOriginalId = firstMemory?.state === 'failed' && !firstMemory.document_id ? firstMemory.item_id : null;
+  const hasFailedOriginal = !isShared && visible.turns.some(turn => failedOriginal(turn.receipt)
+    || turn.receipt.remember?.error === 'model_not_configured');
   const [generationCheck, setGenerationCheck] = useState(null);
   useEffect(() => {
     if (!hasFailedOriginal) return;
     const request = gate.issue('generation-check', scope);
-    settingsApi.load().then(settings => {
+    const original = firstOriginalId ? libraryApi.sourcePrivacy(projectId, firstOriginalId).catch(() => null) : null;
+    Promise.all([settingsApi.load(), original]).then(([settings, policy]) => {
       if (!gate.isCurrent(request)) return;
       const mode = settings.model?.generation_mode, generation = settings.model?.generation;
       const missing = mode?.mode === 'local'
         ? mode.local_enabled === false || mode.local_model_installed === false
         : generation?.configured === false && !generation.server_managed;
-      setGenerationCheck({ scope, missing });
+      setGenerationCheck({ scope, missing, settings, firstOriginalId, originalAllowed: generationSourceAllowed(policy, firstOriginalId) });
     }).catch(() => {});
     return () => gate.invalidate('generation-check');
-  }, [gate, scope, hasFailedOriginal]);
+  }, [gate, scope, projectId, hasFailedOriginal, firstOriginalId]);
   const generationMissing = generationCheck?.scope === scope && generationCheck.missing;
+  const initialSettings = generationCheck?.scope === scope ? generationCheck.settings : null;
+  const generation = initialSettings?.model?.generation;
+  // 部分旧回执把未配置模型归入处理失败，使用同一轮设置和原件的隐私读取核实。
+  const firstModelTurn = generationMissing && generation && !generation.server_managed && initialSettings.model.generation_mode?.mode === 'api'
+    && firstOriginalId && generationCheck.firstOriginalId === firstOriginalId && generationCheck.originalAllowed
+    && ['processing_failed', 'model_not_configured'].includes(firstMemory.error)
+    && Array.isArray(initialSettings.privacy?.private_projects) && !initialSettings.privacy.private_projects.includes(projectId) ? firstRemember.id : null;
+  const pendingFirst = firstMemory?.insights?.find(insight => insight.state === 'pending');
+  const insightProject = firstMemory?.filing?.state === 'filed' ? firstMemory.filing.target_project_id : projectId;
+  const firstProjects = [...new Set([projectId, insightProject, 'default', 'inbox', 'me', ...projects.filter(row => row.scope_kind !== 'shared').map(row => row.id)])].filter(Boolean).join('\0');
+  const [firstReviewCheck, setFirstReviewCheck] = useState(null);
+  useEffect(() => {
+    if (isShared || !pendingFirst || firstMemory.filing?.target_scope_kind === 'shared') return;
+    const request = gate.issue('first-insight', scope), controller = new AbortController();
+    const actor = deviceIdentity();
+    Promise.all(firstProjects.split('\0').map(id => libraryApi.list('insight', id, { signal: controller.signal }))).then(layers => {
+      if (gate.isCurrent(request) && isDeviceIdentity(actor)) setFirstReviewCheck({ scope, firstProjects, id: pendingFirst.id,
+        eligible: layers.every(layer => Array.isArray(layer.items) && !layer.items.some(insight => insight.state === 'active')) });
+    }).catch(() => { if (gate.isCurrent(request)) setFirstReviewCheck(null); });
+    return () => { controller.abort(); gate.invalidate('first-insight'); };
+  }, [gate, scope, isShared, pendingFirst?.id, firstProjects]);
+  const firstInsightTurn = pendingFirst && !firstMemory.insights.some(insight => insight.state === 'active')
+    && firstReviewCheck?.scope === scope && firstReviewCheck.id === pendingFirst.id
+    && firstReviewCheck.firstProjects === firstProjects && firstReviewCheck.eligible ? firstRemember.id : null;
+  const modelHint = useFirstUseHint('model', firstModelTurn);
+  const insightHint = useFirstUseHint('insight', firstInsightTurn);
+  const firstModel = useMemo(() => firstModelTurn ? { turnId: firstModelTurn, settings: initialSettings, hint: modelHint } : null,
+    [firstModelTurn, initialSettings, modelHint]);
+  const firstInsight = useMemo(() => firstInsightTurn ? { turnId: firstInsightTurn, projectId: insightProject, insight: pendingFirst, hint: insightHint } : null,
+    [firstInsightTurn, insightProject, pendingFirst, insightHint]);
   const selectedThread = useRef(visible.id);
   selectedThread.current = visible.id;
   const [threadReadFailure, setThreadReadFailure] = useState(null), [threadReadRetry, setThreadReadRetry] = useState(0);
@@ -370,7 +470,6 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
   const [citationPanel, setCitationPanel] = useState(null);
   const [outputPanel, setOutputPanel] = useState(null);
   const [continuation, setContinuation] = useState(null), [choicePanel, setChoicePanel] = useState(null);
-  const [firstInput, setFirstInput] = useState(null);
   const [historyScope, setHistoryScope] = useState(null);
   const continuationSequence = useRef(0);
   const outcomeRedoPending = useRef(null);
@@ -500,7 +599,7 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
           onSteer: value => { if (gate.isCurrent(request)) setStreaming(current => current?.scope === scope
             ? { ...current, steers: [...(current.steers || []).filter(entry => entry.id !== value.id), value] } : current); },
           onStatus: value => { if (gate.isCurrent(request)) setStreaming(current => current?.scope === scope
-            ? { ...current, status: value.state === 'retrying' ? value : null } : current); },
+            ? withStreamStatus(current, value) : current); },
           onTaskProgress: value => { if (gate.isCurrent(request)) setStreaming(current => current?.scope === scope && current.id === value.turn_id
             && turn.receipt.do?.executor === value.executor && turn.receipt.do?.kernel_turn_id === value.kernel_turn_id
             ? { ...current, external_progress: value.progress, external_usage: value.progress.usage } : current); },
@@ -705,7 +804,7 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
         onReset: value => { if (current()) setStreaming(stream => stream?.scope === scope
           ? { ...stream, answer: typeof value.text === 'string' ? value.text : '', status: null } : stream); },
         onStatus: status => { if (current()) setStreaming(value => value?.scope === scope
-          ? { ...value, status: status.state === 'retrying' ? status : null } : value); },
+          ? withStreamStatus(value, status) : value); },
       });
       acknowledge(sharedTaskAcceptance(command, result));
       return mode === 'initial' && adopt(result.turn);
@@ -832,7 +931,7 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
               : { ...current, partAnswers: updatePartAnswer(current.partAnswers, value.part, typeof value.text === 'string' ? value.text : '', true) }); },
           onSteer: value => { if (gate.isCurrent(request)) setStreaming(current => current?.scope === scope
             ? { ...current, steers: [...(current.steers || []).filter(entry => entry.id !== value.id), value] } : current); },
-          onStatus: value => { if (gate.isCurrent(request)) setStreaming(current => current?.scope === scope ? { ...current, status: value.state === 'retrying' ? value : null } : current); },
+          onStatus: value => { if (gate.isCurrent(request)) setStreaming(current => current?.scope === scope ? withStreamStatus(current, value) : current); },
           onTaskProgress: value => { if (gate.isCurrent(request)) setStreaming(current => current?.scope === scope && current.id === value.turn_id
             && current.project === value.project_id && executor === value.executor
             ? { ...current, external_progress: value.progress, external_usage: value.progress.usage } : current); },
@@ -912,12 +1011,14 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
       if (gate.isCurrent(request)) setSession(current => ({ ...current, turns: detail.turns }));
     } catch (failure) { if (gate.isCurrent(request)) setError(failure); }
   }, [gate, scope, projectId, visible.id]);
-  const review = useCallback(async (insight, action, project = projectId) => {
+  const review = useCallback(async (insight, action, project = projectId, text) => {
     if (reviewing) return;
-    const request = gate.issue('review', scope); setReviewing(insight.id); setError('');
+    const request = gate.issue('review', scope); if (!request) return false;
+    setReviewing(insight.id); setError('');
     gate.invalidate('thread'); gate.invalidate('poll');
     try {
-      const updated = await workbenchApi.insight(project, insight, action);
+      const updated = action === 'edit' ? await libraryApi.edit(project, insight, text, insight.conditions)
+        : await workbenchApi.insight(project, insight, action);
       if (!gate.isCurrent(request)) return;
       // 审核结果也同步到安静终态的子回执，保留各部分的归属与其他结果。
       const updateReceipt = receipt => ({ ...receipt,
@@ -926,6 +1027,7 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
         ...(receipt.parts && { parts: receipt.parts.map(part => part.receipt ? { ...part, receipt: updateReceipt(part.receipt) } : part) }),
       });
       setSession(current => ({ ...current, turns: current.turns.map(turn => ({ ...turn, receipt: updateReceipt(turn.receipt) })) }));
+      return true;
     } catch (failure) { if (gate.isCurrent(request)) setError(failure); }
     finally { if (gate.isCurrent(request)) setReviewing(null); }
   }, [reviewing, gate, scope, projectId]);
@@ -1262,7 +1364,7 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
     });
   }, [refreshPlacement]);
   const turnActions = useMemo(() => ({ readOnly: isShared, review, retry, continueTurn, openOutput, openCitation,
-    generationMissing,
+    generationMissing, firstModel, firstInsight, firstAsk,
     allowSharedFiling: serverConversationShares,
     openShare: isShared && !serverConversationShares ? undefined : openShare, redoOutput, chooseOutput, closeOutput, closeCitation, saveAnswerOutcome, savingOutcome, openCorrection,
     rememberActions: isShared ? { projectId, canRead: projectScope?.can_read_sources === true,
@@ -1276,11 +1378,11 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
     setTracePanel: value => { if (value) { closeShare(); closeChoices(); } setTracePanel(value); },
     setDraftPanel: value => { if (value) { closeShare(); closeChoices(); } setDraftPanel(value); },
     setSession, onNavigate, openSettings, askElsewhere, projects, refreshPlacement, setError, stopTurn, stops, retrying, sending: busy || !sessionReady }),
-  [review, retry, continueTurn, openOutput, openCitation, openShare, redoOutput, adoptSharedRedo, chooseOutput, closeOutput, closeCitation, closeShare, closeChoices, onNavigate, openSettings, askElsewhere, projects, refreshPlacement, setError, stopTurn, stops, retrying, busy, sessionReady, saveAnswerOutcome, savingOutcome, openCorrection, isShared, serverConversationShares, scope, projectId, projectScope?.can_read_sources, projectScope?.can_write, projectScope?.can_do, sharedRemember.working, sharedInspirations.working, generationMissing]);
+  [review, retry, continueTurn, openOutput, openCitation, openShare, redoOutput, adoptSharedRedo, chooseOutput, closeOutput, closeCitation, closeShare, closeChoices, onNavigate, openSettings, askElsewhere, projects, refreshPlacement, setError, stopTurn, stops, retrying, busy, sessionReady, saveAnswerOutcome, savingOutcome, openCorrection, isShared, serverConversationShares, scope, projectId, projectScope?.can_read_sources, projectScope?.can_write, projectScope?.can_do, sharedRemember.working, sharedInspirations.working, generationMissing, firstModel, firstInsight, firstAsk]);
   const currentStream = streaming?.scope === scope && !stoppedTurn(receiptTurn(visible.turns, streaming.id))
     && !receiptTurn(visible.turns, streaming.id)?.receipt?.ask?.error ? streaming : null;
   const streamProject = currentStream?.project || projectId;
-  const activeIntervention = !isShared && (currentStream && ['ask', 'do', 'multi'].includes(currentStream.intent) ? currentStream
+  const activeIntervention = !isShared && (currentStream ? streamIntervention(currentStream)
     : visible.turns.findLast(turn => ['ask', 'do', 'multi'].includes(turn.intent)
       && (busyReceipt(turn.receipt) || turn.receipt.ask?.answer === null && !turn.receipt.ask?.error && !turn.receipt.ask?.interruption)));
   const onInterventionDraft = useCallback((text, accept) => setInterventionDraft({ scope, text, accept: () => {
@@ -1347,8 +1449,8 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
   useEffect(() => {
     if (externalExecutor.open && [sharePanel, draftPanel, tracePanel, citationPanel, outputPanel, choicePanel].some(panel => panel?.scope === scope)) externalExecutor.onClose();
   }, [externalExecutor.open, sharePanel, draftPanel, tracePanel, citationPanel, outputPanel, choicePanel, scope]);
-  return <div className="workbench-layout"><main className={`workbench ${empty ? 'is-empty' : ''}`} aria-label="工作台">
-    {!!visible.threads.length && (isShared || !empty) && <div className="workbench-history">{isShared ? <select aria-label="对话" value={visible.id || ''} onChange={event => {
+  return <div className="workbench-layout"><main className={`workbench ${empty ? 'is-empty' : ''}`} aria-label="工作台" inert={Boolean(importingSkills)} style={importingSkills ? { visibility: 'hidden' } : undefined}>
+    {!!visible.threads.length && !firstModel && !firstInsight && (isShared || !empty) && <div className="workbench-history">{isShared ? <select aria-label="对话" value={visible.id || ''} onChange={event => {
       const target = event.target.value;
       if (isShared && onNavigate && target !== visible.id) {
         for (const channel of ['remember-adopt', 'outcome-redo', 'send', 'retry']) gate.invalidate(channel);
@@ -1359,10 +1461,12 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
       : <button type="button" onClick={openHistory}>全部对话</button>}
       <button type="button" disabled={busy || Boolean(reviewing) || retrying || sharedRemember.working || sharedInspirations.working || !sessionReady} onClick={startConversation}>新对话</button></div>}
     {isShared && <p role="status">{projectScope ? (projectScope.can_write ? '共享项目' : '共享 · 只看') : '共享资格已失效 · 本人对话保留'}</p>}
-    {empty ? <h1>{isShared ? '想问共享项目里的什么？' : '今天想记住什么？'}</h1> : <div className="workbench-thread">
-      {visible.turns.filter(turn => !(currentStream?.id === turn.id && turn.intent === 'ask')).map(turn => <WorkbenchTurn key={turn.id} turn={turn} turnId={turnId} projectId={projectId} scope={scope} reviewing={reviewing} continuing={busy || retrying || Boolean(reviewing)} streamText={currentStream?.id === turn.id && turn.intent === 'do' ? currentStream.answer : undefined} streamStatus={currentStream?.id === turn.id ? currentStream.status : null} streamProgress={currentStream?.id === turn.id ? currentStream.external_progress : null} actions={turnActions} interventionThread={activeIntervention?.id !== turn.id ? visible.id : undefined} onInterventionDraft={onInterventionDraft}/>)}
+    {empty ? (isShared ? <h1>想问共享项目里的什么？</h1> : <div className="workbench-daystat">
+      <h1>今天要记住点什么？</h1>
+    </div>) : <div className="workbench-thread">
+      {visible.turns.filter(turn => !(currentStream?.id === turn.id && turn.intent === 'ask')).map(turn => <WorkbenchTurn key={turn.id} turn={turn} turnId={turnId} projectId={projectId} scope={scope} reviewing={reviewing} continuing={busy || retrying || Boolean(reviewing)} streamText={currentStream?.id === turn.id && turn.intent === 'do' ? currentStream.answer : undefined} streamStatus={currentStream?.id === turn.id ? currentStream.status : null} streamProgress={currentStream?.id === turn.id ? currentStream.external_progress : null} actions={firstModel || firstInsight ? { ...turnActions, firstHistory: { open: openHistory, start: startConversation } } : turnActions} interventionThread={activeIntervention?.id !== turn.id ? visible.id : undefined} onInterventionDraft={onInterventionDraft}/>)}
       {currentStream && !visible.turns.some(turn => turn.id === currentStream.id && turn.intent === 'do') && <article aria-busy="true">
-        {currentStream.user_text && <div className="workbench-bubble">{displayScopedText(currentStream.user_text)}</div>}
+        {currentStream.user_text && <div className="workbench-bubble" data-user-content="">{displayScopedText(currentStream.user_text)}</div>}
         <Receipt kind={currentStream.intent || 'ask'}><div className="workbench-receipt-title"><StatusDot state="processing"/><span>{ACTION_LABELS[currentStream.intent] || '处理中'}</span>
           {canStopStream && <StopButton disabled={streamStopping} onClick={() => stopTurn(currentStream, streamProject)}/>}
         </div><RetryCountdown status={currentStream.status}/>{currentStream.executor && currentStream.executor !== 'builtin' && <ExternalTaskProgress receipt={{ executor: currentStream.executor, external_progress: currentStream.external_progress, external_usage: currentStream.external_usage }}/>} {currentStream.intent !== 'multi' && <CitedAnswer answer={currentStream.answer}/>}</Receipt>
@@ -1375,60 +1479,50 @@ function PersonalWorkbench({ projectId = 'default', projectScopeKind: scopeKind 
         retry={command => { if (!sharedOperationPending()) return sharedInspirations.retry(command); }}/>}
     </div>}
     <div className="workbench-composer"><WorkbenchError error={error} projectId={error?.projectId} onSettings={onNavigate ? openSettings : undefined} onRetry={threadReadFailure === scope ? retryThreadRead : undefined} readFailure={threadReadFailure === scope} retryDisabled={busy || Boolean(reviewing) || retrying}/>{unknownProject?.scope === scope && <button type="button" className="workbench-project-action" disabled={busy || !sessionReady} onClick={createUnknownProject}>{unknownProject.project ? '重发到' : '新建'} #{unknownProject.name}</button>}
-      {isShared && sharedInspirations.error && !sharedInspirations.errorId && <div className="workbench-error" role="alert"><span>{sharedInspirations.error}</span><button type="button" disabled={sharedInspirations.working} onClick={sharedInspirations.reload}>核对</button></div>}
-      {isShared && pendingTask && <div className="workbench-error" role="status" title={pendingTask.command.body.text.slice(0, 80)}>
-        <span>{{ accepted: '原任务已受理', preparing: '原任务正在准备', unknown: '原任务结果待核对',
-          not_received: pendingTaskTooLong ? '原任务未受理 · 文字超出上限' : '原任务未受理' }[pendingTask.status]}</span>
-        <button type="button"
-          disabled={busy || retrying || sharedRemember.working || sharedInspirations.working || !sessionReady}
-          onClick={() => recoverSharedTask(pendingTask.accepted ? 'view' : 'check')}>{pendingTask.accepted ? '查看原回执' : '核对'}</button>
-        {pendingTask.status === 'not_received' && !pendingTaskTooLong && projectScope?.can_do === true && <button type="button"
-          disabled={busy || retrying || sharedRemember.working || sharedInspirations.working || !sessionReady}
-          onClick={() => recoverSharedTask('continue')}>继续原请求</button>}
-        {pendingTask.status === 'not_received' && pendingTaskTooLong && <button type="button"
-          disabled={busy || retrying || sharedRemember.working || sharedInspirations.working || !sessionReady}
-          onClick={() => recoverSharedTask('dismiss')}>结束原请求</button>}
-      </div>}
-      {isShared && sharedTask.visible?.error && <div className="workbench-error" role="alert">
-        <span>{sharedTask.visible.error}</span><button type="button" onClick={sharedTask.refresh}>核对任务记录</button>
-      </div>}
-      {isShared && sharedRemember.visible && sharedRemember.visible.status !== 'idle' && <div className="workbench-error" role="status">
-        <span>{{ checking: '核对记住记录', accepted: '原记住已受理', preparing: '正在准备', failed: '记住未受理',
-          not_received: '原请求未受理', unknown: '记住结果待核对', storage_error: '记住记录未读取' }[sharedRemember.visible.status]}</span>
-        {sharedRemember.visible.error && <span>{sharedRemember.visible.error}</span>}
-        {sharedRemember.visible.status === 'accepted'
-          ? <button type="button" disabled={busy || retrying} onClick={() => {
-            if (!sharedOperationPending()) adoptSharedRemember(sharedRemember.visible, rememberAdoption());
-          }}>查看回执</button>
-          : <button type="button" disabled={sharedRemember.working} onClick={sharedRemember.check}>核对</button>}
-        {projectScope?.can_write && sharedRemember.visible.canResume
-          && <button type="button" disabled={sharedRemember.working || sharedInspirations.working || busy || retrying}
-            onClick={async () => {
-              if (retrying || busy || sharedOperationPending()) return;
-              const origin = rememberAdoption();
-              adoptSharedRemember(await sharedRemember.retry(), origin);
-            }}>继续原请求</button>}
-        {sharedRemember.visible.status === 'failed' && !sharedRemember.visible.canResume && <button type="button"
-          onClick={() => sharedRemember.settle(sharedRemember.visible.command)}>关闭</button>}
-      </div>}
+      {isShared && sharedInspirations.error && !sharedInspirations.errorId && <SharedRequestState
+        kind="inspiration" status="storage_error" detail={sharedInspirations.error}
+        disabled={sharedInspirations.working} onAction={sharedInspirations.reload}/>}
+      {isShared && pendingTask && <SharedRequestState kind="task" status={pendingTask.status}
+        detail={pendingTask.command.body.text.slice(0, 80)} tooLong={pendingTaskTooLong} canWrite={projectScope?.can_do === true}
+        disabled={busy || retrying || sharedRemember.working || sharedInspirations.working || !sessionReady} onAction={recoverSharedTask}/>}
+      {isShared && sharedTask.visible?.error && <SharedRequestState kind="task" status="storage_error"
+        detail={sharedTask.visible.error} onAction={sharedTask.refresh}/>}
+      {isShared && sharedRemember.visible && sharedRemember.visible.status !== 'idle' && <SharedRequestState
+        kind="remember" status={sharedRemember.visible.status} detail={sharedRemember.visible.error}
+        canWrite={projectScope?.can_write} canResume={sharedRemember.visible.canResume}
+        disabled={sharedRemember.visible.status === 'accepted' ? busy || retrying : sharedRemember.working}
+        retryDisabled={sharedInspirations.working || busy || retrying}
+        onAction={async mode => {
+          if (mode === 'check') return sharedRemember.check();
+          if (mode === 'dismiss') return sharedRemember.settle(sharedRemember.visible.command);
+          if (retrying || busy || sharedOperationPending()) return;
+          const origin = rememberAdoption();
+          if (mode === 'view') return adoptSharedRemember(sharedRemember.visible, origin);
+          adoptSharedRemember(await sharedRemember.retry(), origin);
+        }}/>}
        {activeIntervention && <Interventions key={`${userStorageKey('steer')}:${projectId}:${activeIntervention.id}`}
          projectId={activeIntervention === currentStream ? streamProject : projectId}
          threadId={activeIntervention === currentStream ? currentStream.threadId || visible.id : visible.id}
          turn={activeIntervention} active onNewRound={onInterventionDraft}/>}
       <Composer key={`${projectId}:${composerRevision}`} fixedIntent={sharedIntents?.length === 1 ? sharedIntents[0] : undefined}
         allowedIntents={sharedIntents}
-        allowFiles={!isShared} interventionDraft={interventionDraft?.scope === scope ? interventionDraft : null} resetContinuation={continuationReset} draft={draft} onDraft={onDraft} handoff={isShared ? undefined : handoff} onHandoff={onHandoff} projects={isShared ? [] : projects} onExecutor={allowExternalExecutor && continuation?.scope !== scope ? openExecutor : undefined} executorIntent={allowExternalExecutor && continuation?.scope !== scope && externalExecutor.value !== 'builtin' ? 'do' : null} onAutomatic={externalExecutor.reset} onRemind={isShared ? undefined : () => onNavigate?.('companion', { tab: 'schedule' })}
+        allowFiles={!isShared} interventionDraft={interventionDraft?.scope === scope ? interventionDraft : null} resetContinuation={continuationReset} draft={draft} onDraft={onDraft} handoff={isShared ? undefined : handoff} onHandoff={onHandoff} projects={isShared ? [] : projects} onExecutor={allowExternalExecutor && continuation?.scope !== scope ? openExecutor : undefined}
+        executor={allowExternalExecutor ? { label: EXECUTOR_LABELS[externalExecutor.value] || EXECUTOR_LABELS.builtin, unavailable: externalExecutor.unavailable } : undefined} executorIntent={allowExternalExecutor && continuation?.scope !== scope && externalExecutor.value !== 'builtin' ? 'do' : null} onAutomatic={externalExecutor.reset} onRemind={isShared ? undefined : () => onNavigate?.('companion', { tab: 'schedule' })}
         projectTag={isShared ? projectScope?.name || projectId : projects.find(project => project.id === composerProject)?.name || ({ default: '日常', inbox: '收件箱', me: '我' })[composerProject] || '项目'} onSend={send}
-        tools={allowExternalExecutor ? ({ intent, files }) => <ExternalExecutorButton value={continuation?.scope !== scope && !files.length && (!intent || intent === 'do') ? externalExecutor.value : 'builtin'} onOpen={openExecutor} unavailable={continuation?.scope !== scope && !files.length && (!intent || intent === 'do') && externalExecutor.unavailable} disabled={busy || !sessionReady || continuation?.scope === scope || !!files.length || (!!intent && intent !== 'do')}/> : undefined}
-         prefill={continuation?.scope === scope ? continuation : proposedInput || (firstInput?.scope === scope ? firstInput : null)} onPrefill={id => {
+         prefill={continuation?.scope === scope ? continuation : proposedInput} onPrefill={id => {
            if (id === inputProposal?.id) onInputProposalHandled?.(id);
-           if (id === firstInput?.id) setFirstInput(null);
-         }} onRecord={isShared ? undefined : record} recording={recording} sendDisabled={busy || isShared && (!projectScope || retrying || sharedInspirations.working || sharedRemember.working)} disabled={!sessionReady || isShared && !sharedInspirations.ready}/>
+         }} onRecord={!isShared && capabilities.recording ? record : undefined} recording={recording} sendDisabled={busy || isShared && (!projectScope || retrying || sharedInspirations.working || sharedRemember.working)} disabled={!sessionReady || isShared && !sharedInspirations.ready}/>
     </div>
     {empty && sessionReady && !isShared && <WorkbenchHome projectId={projectId} projects={projects} threads={visible.threads} threadListReady={visible.threadsRead}
-      onNavigate={onNavigate} onHistory={openHistory} hasDraft={Boolean(draft?.text)} onFirstInput={() => setFirstInput({ scope, intent: 'remember', preserveDraft: true,
-        id: `first-input-${++continuationSequence.current}` })}/>}
-  </main>{allowExternalExecutor && continuation?.scope !== scope && externalExecutor.open && <ExternalExecutorPicker {...externalExecutor} onSettings={() => onNavigate?.('settings', { section: 'connect' })}/>}
+      onNavigate={onNavigate} hasDraft={Boolean(draft?.text || draft?.files?.length)} sampleDisabled={busy || recording}
+      onImport={callbacks => setFirstImport({ scope, ...callbacks })}
+      onSample={() => send({ text: '', files: [new File([sampleText], 'agent-methods.md', { type: 'text/markdown' })], intent: 'remember' })}/>}
+  </main>{importingSkills && <SkillImportPanel key={userStorageKey('first-import')} onClose={() => closeFirstImport(importingSkills)}
+    onCommitted={() => { if (gate.isScopeCurrent(scope)) {
+      importingSkills.onCommitted();
+      closeFirstImport(importingSkills);
+    } }} onSettings={importingSkills.onSettings}/>}
+  {allowExternalExecutor && continuation?.scope !== scope && externalExecutor.open && <ExternalExecutorPicker {...externalExecutor} onSettings={() => onNavigate?.('settings', { section: 'connect' })}/>}
   {sharePanel?.scope === scope && (!isShared || serverConversationShares) && (sharePanel.remote && sharePanel.source && serverConversationShares
     ? <RemoteConversationShare source={sharePanel.source} onClose={closeShare} onNavigate={onNavigate} onLocal={!isShared
       ? () => setSharePanel(current => current?.scope === scope ? { ...current, remote: false } : current) : undefined}/>
@@ -1456,7 +1550,7 @@ function ContextCitation({ panel, onClose, onRetry }) {
   const labels = { insight: '认识', summary: '整理稿', note: '整理稿', source: '原件', inspiration: '灵感' };
   const entry = panel.layer === 'source' ? panel.original : panel.data?.[panel.layer === 'summary' ? 'note' : panel.layer];
   const snippet = panel.data?.source?.window;
-  const quote = panel.citation.quote && <blockquote className="workbench-citation-quote">{panel.citation.quote}</blockquote>;
+  const quote = panel.citation.quote && <blockquote className="workbench-citation-quote" data-user-content="">{panel.citation.quote}</blockquote>;
   return <FocusPanel title={labels[panel.layer]} onClose={onClose}>
     <section id="workbench-citation">
       {panel.loading ? <>{quote}<StatusDot state="processing"/></> : panel.layer === 'source' && !entry ? <>

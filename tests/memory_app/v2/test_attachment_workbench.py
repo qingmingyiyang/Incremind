@@ -1,12 +1,13 @@
-import asyncio
+import json
 from functools import partial
 from inspect import getclosurevars
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx_sse import EventSource
 
 from tests.memory_app.v2.test_library_unfinished import build_app
-from backend.memory_app.v2.route import RoutePart, RoutePlan
+from backend.memory_app.v2.route import RoutePart, RoutePlan, internal_route_dump
 from backend.memory_app.v2.multipart import execute_parts
 from backend.memory_app.source_egress import SourceEgressService
 from backend.recognition import WorkScope, RecognitionError
@@ -32,24 +33,28 @@ def test_fields_scope_and_fallback_use_real_http_without_models(tmp_path):
         assert failure.status_code == 400
         failure = client.post('/api/v2/workbench/turns', json={'project_id': 'beta', 'item_ids': ids})
         assert failure.status_code == 404
+        shared = client.post('/api/v2/workbench/turns', json={'project_id': 'alpha', 'scope_kind': 'shared', 'item_ids': ids})
+        assert shared.status_code == 409
         assert records.list('v2_turn_requests') == before
         body = {'project_id': 'alpha', 'text': '对比三份的分歧', 'item_ids': ids}
         result = client.post('/api/v2/workbench/turns', json=body, headers={'Idempotency-Key': 'three-attachments'})
         assert result.status_code == 200, result.text
+        assert result.json()['turn']['scope_kind'] == 'personal'
         parts = result.json()['turn']['receipt']['parts']
         assert len(parts) == 3 and all(part['intent'] == 'remember' for part in parts)
         assert [part['receipt']['remember']['item_id'] for part in parts] == ids
         assert result.json()['turn']['user_text'] == body['text']
         replay = client.post('/api/v2/workbench/turns', json=body, headers={'Idempotency-Key': 'three-attachments'})
         assert replay.status_code == 200 and replay.json() == result.json()
+        assert replay.json()['turn']['scope_kind'] == 'personal'
         assert len(records.list('v2_route_turn_keys')) == 0
 
 
 def test_real_single_executors_block_failed_original_dependencies(tmp_path):
     app = build_app(tmp_path)
     records = app.state.recognition_records
-    prepared = getclosurevars(app.state.workbench_turn_execution.execute).nonlocals['execute_turn_prepared']
-    execute = getclosurevars(prepared).nonlocals['execute_routed_part']
+    routed = getclosurevars(app.state.workbench_turn_execution.execute).nonlocals['routed']
+    execute = routed.execute_routed_part
     with TestClient(app) as client:
         ids = [upload(client, title=f'访谈{index}.txt') for index in range(3)]
         plan = RoutePlan(mode='rules', parts=[RoutePart(intent='remember', span=''),
@@ -66,18 +71,38 @@ def test_real_single_executors_block_failed_original_dependencies(tmp_path):
         assert records.list('v2_route_turn_keys') == ()
 
 
+def test_multipart_stream_preserves_actual_scope_on_started_and_done(tmp_path):
+    app = build_app(tmp_path)
+    with TestClient(app) as client:
+        ids = [upload(client, title=f'流式访谈{index}.txt') for index in range(3)]
+        with client.stream('POST', '/api/v2/workbench/turns',
+                headers={'Accept': 'text/event-stream, application/json;q=0.5', 'Idempotency-Key': 'stream-attachments'},
+                json={'project_id': 'alpha', 'text': '对比三份的分歧', 'item_ids': ids}) as response:
+            assert response.status_code == 200
+            frames = list(EventSource(response).iter_sse())
+        started = json.loads(next(frame.data for frame in frames if frame.event == 'started'))
+        done = json.loads(next(frame.data for frame in frames if frame.event == 'done'))
+        assert started['turn']['scope_kind'] == done['turn']['scope_kind'] == 'personal'
+        assert started['thread_id'] == done['thread_id']
+        assert started['turn']['id'] == done['turn']['id']
+
+
 def test_restart_projects_uncreated_children_as_interrupted(tmp_path):
     app = build_app(tmp_path)
     records = app.state.recognition_records
+    plan = RoutePlan(mode='rules', parts=[RoutePart(intent='do', span='对比')])
     with records.begin() as tx:
         tx.put('v2_turns', 'multi-old', {'id': 'multi-old', 'thread_id': 'unfinished-turn',
             'project_id': 'alpha', 'instance': 'old-instance', 'intent': 'multi', 'user_text': '对比',
-            'created_at': '2026-10-25', 'part_turn_ids': ['uncreated'],
+            'created_at': '2026-10-25', 'part_turn_ids': ['uncreated'], 'route_plan': internal_route_dump(plan),
             'receipt': {'parts': [{'index': 0, 'intent': 'do', 'span': '对比', 'state': 'waiting',
-                'receipt': {}, 'turn_id': None, 'project_id': None}]}}, expected_revision=0)
+                'instruction': plan.parts[0].instruction, 'depends_on': plan.parts[0].depends_on,
+                'receipt': {}, 'turn_id': None, 'project_id': None}],
+                'route': {field: getattr(plan, field) for field in ('mode', 'usage', 'egress_receipt_id')}}}, expected_revision=0)
         tx.commit()
     with TestClient(app) as client:
         response = client.get('/api/v2/workbench/threads/unfinished-turn?project_id=alpha')
+        assert response.status_code == 200, response.text
         parent = next(turn for turn in response.json()['turns'] if turn['id'] == 'multi-old')
         assert parent['receipt']['parts'][0]['state'] == 'interrupted'
     assert records.read('v2_turns', 'uncreated') is None

@@ -7,7 +7,7 @@ from pathlib import Path
 from backend.recognition import RecognitionConflict, WorkScope
 from core.document_engine import SQLiteDocumentRepository
 from ..source_egress import SourceEgressService, recognition_service
-from .shared_projects import segment
+from ..workspace_contracts import segment
 from .material_origin_readers import ReadOnlyMaterialRecords, ReadOnlyMaterialSources, ReadOnlyMaterialDocuments
 from .material_read_context import current_material_data
 

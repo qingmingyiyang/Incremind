@@ -1,0 +1,2 @@
+class RestorePreviewError(ValueError):
+    pass

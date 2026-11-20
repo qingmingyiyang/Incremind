@@ -37,15 +37,17 @@
  .ui-shell{grid-template-columns:56px minmax(0,1fr) auto;grid-template-rows:56px minmax(0,1fr) 60px}
  .ui-shell-avatar{grid-column:1;grid-row:1;margin:0}
  .ui-shell-avatar img{width:32px;height:32px}
- .ui-shell-header{grid-column:2;grid-row:1;justify-content:center;padding:0 8px;border-bottom:1px solid var(--line)}
+ .ui-shell-header{grid-column:2;grid-row:1;justify-content:center;gap:8px;padding:0 8px}
  .ui-shell-date,.ui-shell-theme{display:none}
  .ui-shell-navigation{grid-column:1/-1;grid-row:3;flex-direction:row;border-right:0;border-top:1px solid var(--line);padding:0;position:sticky;bottom:0;background:var(--paper);z-index:10}
  .ui-shell-navigation button{width:auto;flex:1;height:100%}
  .ui-shell-navigation [aria-current=page]::before{display:none}
  .ui-shell-main{grid-column:1/-1;grid-row:2}
- .ui-shell-tray{position:static;grid-column:3;grid-row:1;padding:12px 12px 12px 0;z-index:100}
+ .ui-shell-tray{position:static;grid-column:3;grid-row:1;padding:6px 12px 6px 0;z-index:100}
  .ui-tray{position:static}
- .ui-tray-pill{min-height:32px;padding:0 8px!important;gap:8px}
+ .ui-tray-pill{min-height:44px;padding:0 8px!important;gap:8px}
+ .ui-tray-count .ui-status-pending{border-radius:0;transform:rotate(45deg)}
+ .ui-tray-count .ui-status-failed{border-radius:0}
  .ui-tray-list{position:absolute;top:56px;left:0;right:0;bottom:auto;width:auto;max-width:none;border-radius:0;border-left:0;border-right:0}
 }
 

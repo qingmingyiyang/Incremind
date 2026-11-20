@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PorcelainRouteBoundary, PorcelainRouteError, PorcelainRouteFallback, PorcelainLazyRoute } from "@src/features/rebuild/PorcelainRouteFallback";
+import { PorcelainRouteBoundary, PorcelainRouteError, PorcelainRouteFallback, PorcelainLazyRoute } from "@src/shared/ui/PorcelainRouteFallback";
 
 function mockFetchOk(payload = {}) {
   return vi.fn((url) =>

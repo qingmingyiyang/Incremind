@@ -11,14 +11,14 @@ from ..turn_routing import _revision
 from ..model_binding import public_model_configuration
 from .context_preparation import prepare_context
 from .organize_turns import STEPS
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .policies.context_preparation import ContextPreparationInput, ContextSpan
 
 
 EPISODES = 'v2_transcript_correction_episodes'
 CURRENT = 'v2_transcript_corrections'
 PUBLICATIONS = 'v2_transcript_correction_publications'
-_VERSION = '@1'
+_VERSION = PINNED_VERSIONS['transcript_correction']['version']
 
 
 def _selection(records, root=None):

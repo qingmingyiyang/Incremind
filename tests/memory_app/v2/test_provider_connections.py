@@ -102,6 +102,16 @@ def test_connection_endpoint_uses_original_strict_egress_validation(owner, base)
     assert registry.connections() == []
 
 
+def test_generation_and_registry_share_the_destination_validation_contract():
+    from backend.memory_app.model_config import ModelConfigurationError, _validate_generation_egress
+    from backend.shared.llm.base_url import validate_generation_egress
+
+    assert _validate_generation_egress is validate_generation_egress
+    with pytest.raises(ModelConfigurationError, match='^model_egress_remote_not_consented$'):
+        validate_generation_egress({'provider': 'openai', 'model': 'main',
+            'base_url': 'https://provider.example/v1', 'allow_remote': False})
+
+
 def test_connection_endpoint_change_requires_fresh_key_and_preserves_previous(owner):
     models, registry, _ = owner
     registry.save_connection('first', configuration(), api_key=Fernet.generate_key().decode('ascii'), expected_revision=0)

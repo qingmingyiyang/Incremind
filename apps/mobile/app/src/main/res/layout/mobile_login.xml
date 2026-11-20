@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/ic_launcher_background"
+    android:background="@color/paper"
     android:clickable="true"
     android:fillViewport="true">
 
@@ -15,6 +15,7 @@
         android:paddingVertical="32dp">
 
         <ImageView
+            android:id="@+id/login_bear"
             android:layout_width="96dp"
             android:layout_height="96dp"
             android:background="@drawable/login_bear_plate"
@@ -24,16 +25,18 @@
             android:src="@drawable/ic_launcher_bear" />
 
         <TextView
+            android:id="@+id/login_brand"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:fontFamily="sans-serif-medium"
             android:letterSpacing="0.10"
             android:text="@string/login_brand"
-            android:textColor="@color/login_red"
+            android:textColor="@color/red"
             android:textSize="14sp" />
 
         <TextView
+            android:id="@+id/login_heading"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
@@ -41,7 +44,7 @@
             android:fontFamily="serif"
             android:gravity="center"
             android:text="@string/login_heading"
-            android:textColor="@color/login_ink"
+            android:textColor="@color/ink"
             android:textSize="32sp"
             android:textStyle="bold" />
 
@@ -63,7 +66,7 @@
             android:background="@drawable/login_primary_background"
             android:minHeight="52dp"
             android:minWidth="264dp"
-            android:textColor="@color/login_panel" />
+            android:textColor="@color/on_red" />
 
         <Button
             android:id="@+id/login_rescan"

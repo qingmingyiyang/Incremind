@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   libraryBackendUrl,
   responseJsonOrEmpty,
-} from "@src/features/rebuild/libraryOverviewTransport";
+} from "@src/shared/api/libraryOverviewTransport";
 
 const originalElectronApi = globalThis.electronAPI;
 

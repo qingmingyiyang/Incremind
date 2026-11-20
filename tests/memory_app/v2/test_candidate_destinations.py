@@ -1,20 +1,48 @@
-import asyncio
+from functools import partial
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
+from fastapi.testclient import TestClient
 import pytest
 
-from tests.memory_app.v2.test_workbench_ask import env
 from backend.memory_app.document_recognition import ensure_document_experience
 from backend.memory_app.source_egress import SourceEgressService
-from backend.memory_app.v2.auto_confirm import process_and_confirm
 from backend.memory_app.v2.privacy import set_private_project
 from backend.recognition import RecognitionConflict, WorkScope
 
 
+@pytest.fixture
+def env(monkeypatch):
+    repo = Path(__file__).resolve().parents[3]
+    work = repo / 'work'
+    work.mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix='dest-', dir=work) as temporary:
+        root = Path(temporary).resolve()
+        assert root.parent == work
+        monkeypatch.setenv('CHRIPTMAS_APP_ROOT', str(root))
+        for key, folder in [('CODEX_HOME', 'codex'), ('CLAUDE_CONFIG_DIR', 'claude')]:
+            directory = root / folder
+            directory.mkdir()
+            monkeypatch.setenv(key, str(directory))
+        (root / 'config').mkdir()
+        copyfile(repo / 'config/settings.toml.example', root / 'config/settings.toml')
+        from backend.memory_app.app import create_app
+        app = create_app(runtime_root=root)
+        with TestClient(app) as client:
+            yield SimpleNamespace(http=client, domains=app.state.workspace_domains,
+                records=app.state.recognition_records, documents=app.state.recognition_documents,
+                service=app.state.recognition_service)
+
+
 def seed(env, target='beta'):
-    env.model.intake = True
-    item = asyncio.run(env.domains.intake.add_text({'project_id': 'alpha', 'text': '原件只在alpha。新方法。'}))
-    document = asyncio.run(process_and_confirm(env.domains, item['id'], 'alpha'))['document_id']
-    env.model.intake = False
+    item = env.domains.items.create('alpha', 'text', '归属核对', '原件只在alpha。新方法。')
+    draft = {'title': item['title'], 'summary': item['source_text'], 'topics': [], 'facts': [],
+        'todos': [], 'uncertainties': [], 'people': [], 'dates': [], 'suggestions': []}
+    ready = env.domains.items.update(item['id'], 'alpha', {'staged'}, status='ready', draft=draft)
+    document = env.domains.confirmations.confirm(item['id'], 'alpha', ready['revision'],
+        partial(env.domains.review.image_markdown, item['id'], 'alpha'))['document_id']
     experience, _ = ensure_document_experience(env.documents, env.service, 'alpha', document)
     old = env.service.propose(scope=WorkScope('local-user', 'alpha'), content='新方法',
         conditions=['送礼时'], source_experience_ids=[experience])

@@ -11,7 +11,7 @@ from core.storage_provider import SQLiteStructuredRecordStore
 from backend.security.secrets import InMemorySecretStore
 from backend.security.user_context import USER_ACCESS, authorize_user, user_context
 from backend.memory_app.model_config import ModelConfiguration
-from backend.memory_app.v2.settings import install_settings_routes
+from backend.memory_app.v2 import install_settings_routes
 from tests.memory_app.v2.test_server_users import owners
 
 

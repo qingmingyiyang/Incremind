@@ -13,7 +13,7 @@ from core.storage_provider import SQLiteUnitOfWorkConflict
 from core.storage_provider.connection_scope import with_connection_scope
 from .backup_schedule import BackupSchedule
 from .backup_transfers import BackupTransfers, command_id
-from ..runtime_restore_preview import RestorePreviewError
+from backend.shared.restore_preview import RestorePreviewError
 
 
 class _Download(StreamingResponse):

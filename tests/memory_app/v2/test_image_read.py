@@ -8,6 +8,61 @@ import pytest
 from pydantic import BaseModel
 
 
+@pytest.fixture
+def vision_http_observer():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+
+    received = []
+
+    class Observer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(self.path)
+            self.server.arrived.set()
+            self.server.release.wait(timeout=10)
+            self.send_response(503)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def log_message(self, *_args):
+            # 观察器只记录路径，请求头和正文不进入日志。
+            return None
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Observer)
+    server.arrived, server.release = Event(), Event()
+    server.release.set()
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}/v1', received, server
+    finally:
+        server.release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def test_image_http_observer_records_an_actual_gateway_request(tmp_path, vision_http_observer):
+    from backend.memory_app.kernel.image_read import ImageReadOutput
+    from backend.memory_app.model_config import ModelConfigurationError
+    from backend.shared.llm.image_input import image_content
+
+    address, received, _server = vision_http_observer
+    records = SQLiteStructuredRecordStore(tmp_path / '.rebuild-data/structured-records.sqlite3')
+    models = ModelConfiguration(records, tmp_path, secrets=InMemorySecretStore())
+    try:
+        models.update('vision', {'base_url': address, 'model': 'vision-sample',
+            'api_key': 'synthetic-only', 'allow_remote': True, 'expected_revision': 0})
+        models.update_vision_mode(mode='remote', expected_revision=0)
+        with pytest.raises(ModelConfigurationError, match='^vision_request_failed$'):
+            models.complete_vision([{'role': 'user', 'content': [image_content(screenshot_bytes())]}],
+                response_model=ImageReadOutput, timeout_seconds=10)
+        assert received == ['/v1/chat/completions']
+    finally:
+        models.close()
+
+
 @pytest.mark.parametrize('texts, expected, spans', [
     (['一行 😀\r\n第二行'], '一行 😀\r\n第二行', [{'ordinal': 1, 'start': 0, 'end': 9}]),
     (['甲\n## 第2张\n仍是甲', '', '乙'],
@@ -119,7 +174,7 @@ def test_image_freeze_is_byte_identical_and_keeps_source_privacy_ceiling(tmp_pat
     from backend.memory_app.v2.image_read import frozen_image_messages
     assert frozen_image_messages(records, models, first) == args['messages']
     assert len(first['input']['text']) < 2000
-    assert first['policy_versions'] == {'image_read': '@1', 'retry': '@1'}
+    assert first['policy_versions'] == {'image_read': '@1', 'retry': '@2'}
     assert first['privacy']['consent_refs'] == ['crp://default/model-settings/vision']
     assert first['privacy']['source_snapshots'][0]['nodes'][0]['effective_purposes'] == ['embedding', 'generation', 'rerank']
     assert models.public()['generation']['allow_remote'] is False
@@ -181,7 +236,7 @@ def upload_fixture(records, root, identity, *, count=1):
     from backend.shared.llm.image_input import image_content
     folder = root / 'workspace'
     folder.mkdir(exist_ok=True)
-    paths = [folder / f'{identity}-{index}.png' for index in range(count)]
+    paths = [folder / f'{identity}-{index}.png' for index in range(1, count + 1)]
     for path in paths:
         path.write_bytes(screenshot_bytes())
     with records.begin() as tx:
@@ -274,43 +329,45 @@ def test_image_freeze_rejects_mismatched_material_snapshot_and_input_refs(tmp_pa
 
 
 @pytest.mark.parametrize('change', ['ordinal', 'refs_count', 'snapshots_count', 'file', 'configuration', 'permission', 'mode'])
-def test_changed_image_binding_never_reaches_provider(tmp_path, change):
+def test_changed_image_binding_never_reaches_provider(tmp_path, change, vision_http_observer):
     from copy import deepcopy
     from backend.memory_app.v2.image_read import freeze_image_request, frozen_image_messages
     from backend.memory_app.kernel.image_read import ImageReadOutput
     records = SQLiteStructuredRecordStore(tmp_path / 'records.sqlite3')
-    calls = []
-    models = ModelConfiguration(records, tmp_path, secrets=InMemorySecretStore(),
-        completion_fn=lambda **request: calls.append(request))
-    models.update('vision', {'base_url': 'https://vision.invalid/v1', 'model': 'vision-fake',
-        'api_key': 'synthetic-private-value', 'allow_remote': True, 'expected_revision': 0})
-    models.update_vision_mode(mode='remote', expected_revision=0)
-    parts = upload_fixture(records, tmp_path, 'image-1', count=2)
-    request = freeze_image_request('media.image_read', records=records, models=models, project_id='alpha',
-        materials=[{'type': 'original_item', 'id': 'image-1', 'revision': 1, 'project_id': 'alpha'}],
-        messages=[{'role': 'user', 'content': parts}], turn_id='turn-' + '4' * 32,
-        session_id='image-read-session', operation_id='op-image-read-session',
-        idempotency_key='image-read-key-000004', created_at='2026-10-04T12:00:00Z')
-    request = deepcopy(request)
-    if change == 'ordinal':
-        frozen = json.loads(request['input']['text']); frozen[0]['content'][0]['image']['ordinal'] = 2
-        request['input']['text'] = json.dumps(frozen)
-    elif change == 'refs_count':
-        request['input']['refs'] = []
-    elif change == 'snapshots_count':
-        request['privacy']['source_snapshots'] = []
-    elif change == 'file':
-        (tmp_path / 'workspace/image-1-0.png').write_bytes(b'changed-original')
-    elif change == 'configuration':
-        models.update('vision', {'api_key': 'changed-synthetic-value', 'expected_revision': 1})
-    elif change == 'permission':
-        models.update('vision', {'allow_remote': False, 'expected_revision': 1})
-    else:
-        models.update_vision_mode(mode='local', expected_revision=1)
-    with pytest.raises(ValueError):
-        messages = frozen_image_messages(records, models, request)
-        models.complete_vision(messages, response_model=ImageReadOutput)
-    assert calls == []
+    address, received, _server = vision_http_observer
+    models = ModelConfiguration(records, tmp_path, secrets=InMemorySecretStore())
+    try:
+        models.update('vision', {'base_url': address, 'model': 'vision-sample',
+            'api_key': 'synthetic-private-value', 'allow_remote': True, 'expected_revision': 0})
+        models.update_vision_mode(mode='remote', expected_revision=0)
+        parts = upload_fixture(records, tmp_path, 'image-1', count=2)
+        request = freeze_image_request('media.image_read', records=records, models=models, project_id='alpha',
+            materials=[{'type': 'original_item', 'id': 'image-1', 'revision': 1, 'project_id': 'alpha'}],
+            messages=[{'role': 'user', 'content': parts}], turn_id='turn-' + '4' * 32,
+            session_id='image-read-session', operation_id='op-image-read-session',
+            idempotency_key='image-read-key-000004', created_at='2026-10-04T12:00:00Z')
+        request = deepcopy(request)
+        if change == 'ordinal':
+            frozen = json.loads(request['input']['text']); frozen[0]['content'][0]['image']['ordinal'] = 2
+            request['input']['text'] = json.dumps(frozen)
+        elif change == 'refs_count':
+            request['input']['refs'] = []
+        elif change == 'snapshots_count':
+            request['privacy']['source_snapshots'] = []
+        elif change == 'file':
+            (tmp_path / 'workspace/image-1-1.png').write_bytes(b'changed-original')
+        elif change == 'configuration':
+            models.update('vision', {'api_key': 'changed-synthetic-value', 'expected_revision': 1})
+        elif change == 'permission':
+            models.update('vision', {'allow_remote': False, 'expected_revision': 1})
+        else:
+            models.update_vision_mode(mode='local', expected_revision=1)
+        with pytest.raises(ValueError):
+            messages = frozen_image_messages(records, models, request)
+            models.complete_vision(messages, response_model=ImageReadOutput)
+        assert received == []
+    finally:
+        models.close()
 
 
 def test_workspace_escape_fails_before_binding_commit(tmp_path):
@@ -374,22 +431,25 @@ def test_failed_key_persistence_leaves_only_inert_binding_and_reentry_calls_once
     assert first[2] != orphan.object_id and first == second and len(calls) == 1
 
 
-def test_prepare_freeze_decide_are_bound_when_active_version_changes(tmp_path):
+def test_prepare_freeze_decide_are_bound_when_active_version_changes(tmp_path, monkeypatch):
+    from secrets import token_urlsafe
+    from cryptography.fernet import Fernet
     from backend.memory_app.v2.policies import ACTIVE, get, register
     from backend.memory_app.v2.policies.pipelines import versions_for_turn
     from backend.memory_app.v2.policies.types import ModelPolicy
     from backend.memory_app.v2.image_read import freeze_image_request
+    monkeypatch.setenv('CHRIPTMAS_SERVER_MASTER_KEY', Fernet.generate_key().decode('ascii'))
     records = SQLiteStructuredRecordStore(tmp_path / 'records.sqlite3')
-    models = ModelConfiguration(records, tmp_path, secrets=InMemorySecretStore())
-    models.update('vision', {'base_url': 'https://vision.invalid/v1', 'model': 'vision-fake',
-        'api_key': 'synthetic-private-value', 'allow_remote': True, 'expected_revision': 0})
+    models = ModelConfiguration(records, tmp_path)
+    models.update('vision', {'base_url': 'https://vision.invalid/v1', 'model': 'sample-vision',
+        'api_key': token_urlsafe(32), 'allow_remote': True, 'expected_revision': 0})
     models.update_vision_mode(mode='remote', expected_revision=0)
     parts = upload_fixture(records, tmp_path, 'image-1')
     original_version = ACTIVE['image_read']
     baseline = get('image_read')
-    replacement = ModelPolicy(prepare=lambda images: [{'role': 'user', 'content': [
-        {'type': 'text', 'text': 'replacement policy'}, *images]}],
-        decide=lambda images: {'source_text': 'replacement result', 'descriptions': []})
+    # 第二个登记版本按倒序阅读扫描页，两个版本都处理样例中的实际内容。
+    replacement = ModelPolicy(prepare=lambda images: baseline.prepare(list(reversed(images))),
+        decide=lambda images: baseline.decide(list(reversed(images))))
     register('image_read', '@881')(replacement)
     try:
         versions = versions_for_turn('media.image_read')
@@ -400,9 +460,11 @@ def test_prepare_freeze_decide_are_bound_when_active_version_changes(tmp_path):
             messages=prepared, policy_versions=versions, turn_id='turn-' + '8' * 32,
             session_id='image-read-session', operation_id='op-image-read-session',
             idempotency_key='image-read-key-000008', created_at='2026-10-04T12:00:00Z')
-        assert request['policy_versions'] == versions == {'image_read': original_version, 'retry': '@1'}
+        assert request['policy_versions'] == versions == {'image_read': original_version, 'retry': '@2'}
         assert json.loads(request['input']['text'])[0]['content'][0] == prepared[0]['content'][0]
-        assert get('image_read', version=request['policy_versions']['image_read']).decide(
-            [{'text': '旧版识别', 'description': ''}]) == baseline.decide([{'text': '旧版识别', 'description': ''}])
+        pages = [{'text': '第一页', 'description': ''}, {'text': '第二页', 'description': ''}]
+        frozen = get('image_read', version=request['policy_versions']['image_read'])
+        assert frozen.decide(pages) == baseline.decide(pages)
+        assert frozen.decide(pages) != get('image_read').decide(pages)
     finally:
         ACTIVE['image_read'] = original_version

@@ -193,11 +193,11 @@ export function SharedLibraryView({ projectId, projectScope, scopeLoading, scope
     } finally { if (gate.isCurrent(token)) setMutating(false); }
   }
   return <div className="library-page">
-    <aside className="library-scenes" aria-label="场景">
+    {!(reviewing && canSupersede) && <aside className="library-scenes" aria-label="场景">
       <button type="button" aria-pressed={!scene} onClick={() => requestNavigation(() => setScene(''))}>全部</button>
       {canRead && scenes.map(name => <button type="button" key={name} aria-pressed={scene === name}
         onClick={() => requestNavigation(() => setScene(name))}>{name}</button>)}
-    </aside>
+    </aside>}
     {reviewing && canSupersede ? <InsightReviewQueue key={`${scopeKey}:${scene}:${query}`} projectId={projectId}
       projects={[{ id: projectId, name: projectScope.name }]} scene={scene} query={query}
       api={sharedLibraryApi} scopeKind="shared" capabilities={reviewCapabilities} onBusy={noBusy}
@@ -232,7 +232,7 @@ export function SharedLibraryView({ projectId, projectScope, scopeLoading, scope
         {layer === 'insight' && data?.values.insight.can_write && projectScope?.can_write
           && data.values.insight.items.some(row => row.state === 'pending') && <div className="library-confirm-entry">
             <button type="button" onClick={() => requestNavigation(() => { gate.invalidate('detail'); setDetail(null); setReviewing(true); })}>逐条确认<span>{data.values.insight.counts.pending}</span></button></div>}
-        {rows.map(row => <Row key={row.id || row.document_id} title={layer === 'insight' ? row.text : row.title}
+        {rows.map(row => <Row userContent key={row.id || row.document_id} title={layer === 'insight' ? row.text : row.title}
           label={row.match ? row.text || row.title : undefined}
           sub={row.match ? <LibraryMatch match={row.match}/> : layer === 'summary' ? row.summary : undefined}
           dot={layer === 'insight' ? dots[row.state] : layer === 'note' ? row.archived ? 'forgotten' : row.verified ? 'done' : 'unverified' : undefined}
@@ -256,13 +256,13 @@ export function SharedLibraryView({ projectId, projectScope, scopeLoading, scope
             gate.invalidate('detail'); setDetail({ ...chosen, data: editorApi.currentDetail() });
             setEditing(false); setRefresh(value => value + 1);
           }}/>
-          : <p className="library-insight-text">{insight.text}</p>}
+          : <p className="library-insight-text" data-user-content="">{insight.text}</p>}
         {(insight.state === 'pending' || insight.conditions?.length > 0) && <div className="library-queue-conditions"><span>适用条件</span>{insight.conditions?.length > 0
           ? <ul className="library-conditions">{insight.conditions.map((value, index) => <li key={index}>{value}</li>)}</ul> : <p>未设条件</p>}</div>}
         <InsightSource source={insight.source}/>
         {!chosen.data.needs_detail_read && chosen.data.evidence?.map((evidence, index) => <section className="library-queue-evidence" key={`${evidence.source_id}:${index}`}>
           <header><span>{evidence.title}</span><button type="button" onClick={() => open('source', evidence.source_id, { document_id: evidence.document_id, evidenceWindow: evidence.window })}>打开原件</button></header>
-          <blockquote>{evidence.window.pre}<mark>{evidence.window.quote}</mark>{evidence.window.post}</blockquote>
+          <blockquote data-user-content="">{evidence.window.pre}<mark>{evidence.window.quote}</mark>{evidence.window.post}</blockquote>
         </section>)}
         {insight.state === 'pending' && <><p className="library-meta">确认后在 {projectScope.name}{insight.scene ? ` / ${insight.scene}` : ''} 生效</p>
           {!insight.source && !chosen.data.evidence?.length && <p className="library-meta">暂无可核对的原句</p>}</>}

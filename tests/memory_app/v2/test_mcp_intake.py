@@ -6,7 +6,6 @@ from shutil import copyfile
 import socket
 from threading import Thread
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
@@ -21,14 +20,19 @@ PREFIX = '/api/v2/external-agent/mcp/'
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path_factory, monkeypatch):
+    tmp_path = tmp_path_factory.mktemp('mcp').resolve()
     (tmp_path / 'config').mkdir()
     copyfile(Path(__file__).resolve().parents[3] / 'config/settings.toml.example',
              tmp_path / 'config/settings.toml')
     monkeypatch.setenv('CHRIPTMAS_APP_ROOT', str(tmp_path))
     monkeypatch.setenv('CHRIPTMAS_DEPLOY', 'desktop')
+    for variable, folder in [('CODEX_HOME', 'codex'), ('CLAUDE_CONFIG_DIR', 'claude')]:
+        directory = tmp_path / folder
+        directory.mkdir()
+        monkeypatch.setenv(variable, str(directory))
     from backend.memory_app.app import create_app
-    app = create_app(runtime_root=tmp_path / 'runtime', legacy_app=FastAPI())
+    app = create_app(runtime_root=tmp_path)
     records = app.state.recognition_records
     with records.begin() as tx:
         tx.put('v2_projects', 'alpha', {'name': '合成项目', 'scenes': ['reading']}, expected_revision=0)
@@ -37,7 +41,9 @@ def env(tmp_path, monkeypatch):
     replace_external_agent_settings(records,
         {key: value for key, value in current.items() if key != 'revision'} | {'allow_remote': True},
         expected_revision=current['revision'])
-    return app, TestClient(app), records
+    with TestClient(app) as client:
+        assert client.get('/api/rebuild/documents-archived', params={'project_id': 'default'}).status_code == 200
+        yield app, client, records
 
 
 def post(env, tool, arguments, client='codex'):
@@ -157,11 +163,21 @@ def test_http_schema_cannot_bypass_sdk_or_owner_scope(env, tool, arguments):
 
 
 def test_evidence_branch_is_explicit_safe_refusal_until_qualified_consumer_is_installed(env):
-    response = post(env, 'propose_insight', {'text': '合成', 'project': 'alpha',
-        'evidence_ids': [{'turn_id': 'turn-real-number-required', 'id': 'M1'}]})
-    assert response.status_code == 409
-    assert response.json() == {'detail': 'external_context_selection_invalid'}
-    assert_no_business_writes(env[2])
+    from uuid import uuid4
+    from backend.recognition import WorkScope
+    from backend.recognition.external_input_dependencies import ExternalInputDependencyError, freeze_references
+    from backend.memory_app.transaction_records import TransactionRecords
+    for identity in ('turn-real-number-required', 'turn-' + uuid4().hex):
+        references = [{'turn_id': identity, 'id': 'M1'}]
+        with env[2].begin() as tx:
+            with pytest.raises(ExternalInputDependencyError, match='external_context_evidence_invalid'):
+                freeze_references(TransactionRecords(tx), WorkScope('local-user', 'alpha'), 'codex', references,
+                    _sql_validator=env[0].state.recognition_service._external_input_validator)
+        response = post(env, 'propose_insight', {'text': '合成', 'project': 'alpha', 'evidence_ids': references})
+        assert response.status_code == 409
+        # 个人接收入口统一交付不可用错误，内部证据类型错误不能变成业务写入。
+        assert response.json() == {'detail': 'external_context_unavailable'}
+        assert_no_business_writes(env[2])
 
 
 def test_remember_private_network_url_uses_existing_network_guard(env):

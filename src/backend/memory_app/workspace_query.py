@@ -1206,13 +1206,19 @@ class WorkspaceQuery:
         result = bind_similarity({**candidate, 'windows': tuple(selected), 'excerpt': '\n…\n'.join(window.text for window in selected)})
         return result if selected and admissible(result) else None
 
-    def _answer_output_budget(self, target):
+    def _answer_output_budget(self, target, *, preparing=False):
         """冻结现有网关声明的输出预留，不把它当第三方最大能力实测。"""
         reader = getattr(self.models, 'generation_budget_limits', None)
         limits = reader(expected_revision=target['revision'],
             max_tokens=512 if target['execution_location'] == 'local' else 7000) if callable(reader) else None
         if (not isinstance(limits, dict) or type(limits.get('window')) is not int
                 or type(limits.get('reserve')) is not int or not 0 < limits['reserve'] < limits['window']):
+            if preparing and limits is None:
+                public = getattr(self.models, 'public_for_purpose', None)
+                generation = public('generation') if callable(public) else None
+                if (isinstance(generation, dict) and generation.get('revision') == target['revision']
+                        and generation.get('configured') is False):
+                    raise ModelConfigurationError('model_not_configured')
             raise ValueError('grounded_output_budget_unavailable')
         return {'window': limits['window'], 'reserve': limits['reserve'], 'target_revision': target['revision']}
 
@@ -1507,7 +1513,7 @@ class WorkspaceQuery:
             '@20', '@21', '@22', '@23', '@24', '@25', '@26', '@27', '@28', '@29', '@30', '@31',
             '@32', '@33', '@34', '@35', '@36',
         }:
-            answer_output_budget = self._answer_output_budget(target)
+            answer_output_budget = self._answer_output_budget(target, preparing=True)
         from .v2.profile import confirmed_profile
         profile = confirmed_profile(self.profile_owner.records, self.profile_owner.service,
             rank_reference=collected.get('rank_reference'))

@@ -8,7 +8,7 @@ import {
   bootstrapThemeAndPerformance,
   readStoredPerformance,
   readStoredTheme,
-} from "@src/features/rebuild/themeBootstrap";
+} from "@src/features/settings/themeBootstrap";
 
 function makeStorage(initial = {}) {
   const store = { ...initial };

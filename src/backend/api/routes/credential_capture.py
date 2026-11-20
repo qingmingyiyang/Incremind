@@ -57,7 +57,7 @@ async def capture_credential(request: Request, container: ApiContainerDep) -> JS
 
             generation = store_provider_credential(container, subject, value)
         elif kind == 'tokenhub_asr_api_key' and subject == 'tokenhub-hy-asr':
-            from backend.memory_app.asr_credentials import store_asr_credential
+            from backend.shared.asr_credentials import store_asr_credential
 
             generation = store_asr_credential(container, value)
         else:

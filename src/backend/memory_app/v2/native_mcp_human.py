@@ -10,7 +10,7 @@ from ..source_egress import recognition_service
 from ..transaction_records import TransactionRecords
 from .devices import _credential, _digest
 from .native_mcp_scope import NativeMcpError
-from .policies import get
+from .policies import PINNED_VERSIONS, get
 from .usage import UsageService
 from backend.shared.memory_sidecars import record_activity
 
@@ -55,7 +55,7 @@ class HumanReview:
     def __init__(self, credentials, service):
         self.credentials, self.service = credentials, service
         self.instance = uuid4().hex
-        self.policy = get('native_mcp_auth', version='@1')()
+        self.policy = get('native_mcp_auth', version=PINNED_VERSIONS['native_mcp_auth']['version'])()
 
     def _authorize(self, actor, target):
         with self.credentials.records.begin_read() as tx:

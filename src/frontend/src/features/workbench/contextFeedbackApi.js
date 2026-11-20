@@ -1,6 +1,6 @@
 import { productFetch } from '../../shared/api/deviceTransport';
 import { readResponseJson } from '../../shared/lib/responseJson';
-import { libraryBackendUrl } from '../rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from '../../shared/api/libraryOverviewTransport';
 
 async function request(binding, options = {}) {
   const path = `/api/v2/workbench/turns/${encodeURIComponent(binding.turn_id)}/context-feedback`;

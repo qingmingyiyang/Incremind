@@ -7,13 +7,14 @@
 | 用途 | 做什么 | 可选档位 |
 |---|---|---|
 | 生成 | 整理、判断意图、自动归属、提炼认识、回答、干活 | 外接（任意 OpenAI 兼容接口，例如 DeepSeek）；本机小模型（可选） |
-| 转写 | 录音、视频的语音转文字 | 外接（Hy-ASR）；本机 faster-whisper |
+| 转写 | 录音、视频的语音转文字 | 外接（Hy-ASR、DeepSeek）；本机 faster-whisper |
 | 向量 | 语义召回 | 本机 EmbeddingGemma（在设置里一键安装，约 1.5 GB）；外接 |
-| 识图 | 截图、照片识字和画面说明 | 本机（Windows 自带识别，Linux 可用 RapidOCR）；外接（支持图片输入的模型） |
+| 识图 | 截图、照片识字、画面说明和扫描 PDF | 本机（Windows 自带识别，Linux 可用 RapidOCR）；外接（支持图片输入的模型、DeepSeek OCR、SoMark OXR） |
 
 - 推荐先接 DeepSeek：接口地址 `https://api.deepseek.com`，模型名按 DeepSeek 控制台填写。没有设置推理强度时，系统会关闭 DeepSeek 默认的"思考"，避免后台短任务被截断。
 - 密钥在 Windows 上用 DPAPI 加密，存在数据根的 `secrets.json`，绑定当前 Windows 用户；保存后界面上读不回来。
 - 独立 Hy-ASR 配置可在网页的转写设置保存密钥，沿原加密存储处理。保存结果未知时先回读原操作，保留本次输入；保存成功或切换用户空间后清除输入。该操作保留当前启用与外发设置。
+- 使用个人官方 DeepSeek 连接时，在转写行选择 DeepSeek，并开启转写外发，即可复用连接的密钥处理上传的录音、视频，以及 B 站和小红书链接里的视频语音。B 站优先读取官方字幕，缺少字幕时才按当前设置转写。实时语音和服务器共享转写沿各自设置处理。
 - 转写词表支持逐词改名、调整权重、停用及恢复，每次先预览，再明确确认。修订冲突保留草稿，核对当前词语后重新预览。
 - 本机小模型 `qwen2.5-1.5b-instruct` 需要先在设置里启用并选择，模型文件放在数据根的 `data/models/`。
 - **ChatGPT 订阅**：在设置的模型组里登录，浏览器完成授权后选择可用模型，再按需打开外发开关，不需要 API Key。账号变化后需要重选模型；退出或认证失效时不会自动切换到 API。依据 OpenAI 官方的 [Sign in with ChatGPT](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)。
@@ -26,16 +27,24 @@
 
 图片、多图与 PDF 上传使用 `/parse/sync`，保留表格 Markdown 与公式 LaTeX。图片按上传顺序识别，每张图片单独写调用回执，共用整组期限，失败后停止发送后续图片。PDF 在处理时发送完整原件，每份文件对应一次调用，返回的整篇 Markdown 进入既有整理和证据定位流程，原件继续保留。文本 PDF 与扫描 PDF 均可使用，密码保护及损坏文件在上传时拒绝。
 
-服务未报告 token 时用量保持未知。私密资料和关闭外发时，图片沿用本机识别，PDF 使用本机文本提取；扫描 PDF 缺少可提取文字时明确报告失败。PDF 远程解析仅支持上述 OXR 配置，其他识图模型保持原有图片输入流程。
+服务未报告 token 时用量保持未知。私密资料和关闭外发时，图片沿用本机识别，PDF 使用本机文本提取。扫描 PDF 缺少可提取文字时报告失败。
 
 官方免费服务需要排队且不保证稳定性。[官方说明](https://github.com/SoMarkAI/OXR)。本项目独立适配 HTTP 协议，不包含模型权重或上游实现。
+
+### DeepSeek 工具
+
+在识图行采用官方 DeepSeek 连接并开启识图外发后，扫描 PDF 走 DeepSeek OCR，图片由 `deepseek-flash` 读取。OCR 按页返回正文并保留原件。DeepSeek 转写将上传的音频和链接视频的语音转换为单声道 16 kHz WAV，每片最多 120 秒，保存实际转写和计费秒数。
+
+外发回执按刊例价估算费用。OCR 每千个成功识别页 1.5 元，转写每小时 0.78 元并逐片按秒向上取整，代抓每千次有正文的成功请求 5 元。限时折扣期间实际扣费可能更低。[DeepSeek 官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
+
+个人模型按适用时点的官方价格计费。模型没有官方价格时，可以在设置里手填。
 
 "外发"指把你的内容发给外部模型服务。
 
 - 外发只受 **设置 · 模型** 里各用途的外发开关和**私密**标记控制，没有逐次弹窗。
 - 私密项目和私密资料永远不外发；"私密"只表示不发给模型。
 - 每次外发都写一条回执：发了哪些内容、哪个版本、给了哪个模型。
-- 抓取你贴进来的链接（网页、公众号、视频页）不算外发：只是按你的要求下载内容。抓取会拒绝内网和本机地址、限制重定向和响应大小、不带 Cookie。抓回的内容交给模型整理时，才按外发规则走。
+- 抓取你贴进来的链接（网页、公众号、视频页）时，本机抓取不算外发：只是按你的要求下载内容。抓取会拒绝内网和本机地址、限制重定向和响应大小、不带 Cookie。本机抓不到时交给 DeepSeek 代抓，算外发：链接地址会发给 DeepSeek，跟随生成用途的外发开关，私密项目和私密资料不交，每次写回执，回执标明代抓。代抓只用个人的官方 DeepSeek 连接，服务器共享配置不参与。无效地址、内网地址和过大的页面不代抓。抓回的内容交给模型整理时，按外发规则走。
 - 交给外部 agent（Claude Code、Codex）的内容也算外发，有自己单独的开关，默认关闭。
 
 ## 接入实现与参考
@@ -49,6 +58,8 @@
 - 推理选项、错误分类，以及 token、缓存和费用统计。
 
 pi-ai 是 TypeScript 实现，本项目只借鉴它的协议适配和测试方法，不引入它作为运行依赖。
+
+- 2026-11-14 核对 DeepSeek 应用接口。pi-ai 的 DeepSeek 目录登记了 `deepseek-flash` 的图像输入。OCR、转写和代抓按官方接口接入。[pi-ai 固定版本](https://github.com/earendil-works/pi/blob/827383a15262905f82e418483825a49dbb1adbf5/packages/ai/catalog/providers/deepseek.ts)、[OCR](https://api-docs.deepseek.com/zh-cn/guides/ocr/)、[语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)、[网页抓取](https://api-docs.deepseek.com/zh-cn/guides/search/)
 
 - 首次核验基线：提交 [7a11fe1](https://github.com/earendil-works/pi/commit/7a11fe1c723b942fa093edb8b00f051ddb9b6627)，发布版 [v0.99.2](https://github.com/earendil-works/pi/commit/005af57d88ee23b33778f343a9595b32e67ff788)。
 - 2026-10-06 的订阅兼容更新对照了三处：

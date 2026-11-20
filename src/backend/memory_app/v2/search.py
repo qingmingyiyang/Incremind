@@ -25,19 +25,19 @@ def _execution_records(query):
     return query.receipt_records
 
 
-def _native_search_snapshot(records, turn_id):
+def _native_search_snapshot(records, turn_id, *, reader=None):
     from core.ai_kernel.product_snapshot import read_product_turn_snapshot
     from ..answer_effective import NativeAnswerSnapshot
-    with native_source_connection(records) as connection:
+    with native_source_connection(records, reader=reader) as connection:
         return NativeAnswerSnapshot(read_product_turn_snapshot(connection, turn_id))
 
 
-def _search_facts(records, turn_id):
+def _search_facts(records, turn_id, *, reader=None):
     """只读取原搜索 Turn 的索引、请求和不可变成果，不启动执行。"""
-    row = records.read('v2_memory_turn_keys', turn_id)
+    row = (records if reader is None else reader).read('v2_memory_turn_keys', turn_id)
     if row is None:
         raise RecognitionConflict('search_proof_missing')
-    store = _native_search_snapshot(records, turn_id)
+    store = _native_search_snapshot(records, turn_id, reader=reader)
     request = store.get_request(turn_id)
     route = store.get_immutable_payload(turn_id, 'memory-model-route-v1')
     output = store.get_immutable_payload(turn_id, _OUTPUT)
@@ -49,8 +49,14 @@ def _search_facts(records, turn_id):
         raise RecognitionConflict('search_identity_conflicted')
     facts = {'index':{'revision':row.revision, 'payload':deepcopy(row.payload)},
              'request':deepcopy(request), 'route':list(route), 'output':list(output)}
-    bundle = store.restore_admission(request)
+    from core.ai_kernel.product_snapshot import requires_product_answer_snapshot
+
+    marked_origin = any(ref.get('uri', '').startswith('crp://material-origin/') for ref in request['input']['refs'])
+    bundle = (store.restore_admission(request)
+              if marked_origin or requires_product_answer_snapshot(request, store.value['immutable']) else None)
     sources = [item for item in bundle.items if item.kind == 'material-origin-v1'] if bundle is not None else []
+    if marked_origin and not sources:
+        raise RecognitionConflict('material_origin_binding_missing')
     if sources:
         from .material_origin_admission import read_origin_item
         from .shared_search import read_search_wire_facts
@@ -63,6 +69,94 @@ def _search_facts(records, turn_id):
             raise RecognitionConflict('shared_search_input_changed')
         facts['search_input'] = deepcopy(auxiliary['search_input'])
         facts['wire'] = read_search_wire_facts(store, request, route, output)
+    return facts
+
+
+def task_search_facts(records, child_turn_id, *, reader=None):
+    from core.ai_kernel.contracts import validate_model_wire_attempt_receipt
+    from .shared_search import read_search_wire_facts
+    from .task_search_admission import validate_search_input_shape
+    from .task_search_admission import KIND, read_task_search_parent
+
+    facts = _search_facts(records, child_turn_id, reader=reader)
+    child = facts['request']
+    snapshot = _native_search_snapshot(records, child_turn_id, reader=reader)
+    source = snapshot.get_immutable_payload(child_turn_id, KIND)
+    if source is None or source[1].get('producer') != 'task':
+        raise RecognitionConflict('task_search_proof_missing')
+    value = source[1]
+    validate_search_input_shape(child, value)
+    parent = read_task_search_parent(_native_search_snapshot(records, value['parent_turn_id'], reader=reader), value)
+    identity = facts['index']['payload']['identity']
+    if (child['scope'] != parent['scope'] or child['privacy'].get('allow_remote') is not True
+            or child['policy_versions'].get('search') != parent['policy_versions'].get('search')
+            or identity['purpose'] != 'search' or identity['kind'] != 'web.search'
+            or identity['project'] != child['scope']['project_id']
+            or ('search_input' in facts and facts['search_input'] != value)
+            or ('search_input' not in facts and identity['key'] != value['key'])):
+        raise RecognitionConflict('task_search_parent_changed')
+    facts['task_source'] = value
+    facts['wire'] = read_search_wire_facts(snapshot, child, facts['route'], facts['output'])
+    policy = get('search', version=child['policy_versions']['search'])
+    rows = facts['output'][1]['output']
+    if (not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != {'title', 'text', 'url'}
+            or any(not isinstance(field, str) or not field for field in row.values()) for row in rows)
+            or policy.results([{**row, 'title': row['title'].removeprefix('来自搜索 ')} for row in rows]) != rows):
+        raise RecognitionConflict('task_search_output_changed')
+    model_id = facts['wire']['binding'][1]['model_request_id']
+    attempts = [row for row in snapshot.model_attempt_bindings(child_turn_id) if row['model_request_id'] == model_id]
+    terminal_refs = {event['data']['receipt_ref'] for event in snapshot.events_after(child_turn_id)
+        if event['type'] == 'model.attempt.terminal' and event['correlation'].get('model_request_id') == model_id}
+    if not attempts or {row['terminal_ref'] for row in attempts} != terminal_refs:
+        raise RecognitionConflict('task_search_wire_receipt_missing')
+    if not any(row['status'] == 'terminal' and row['effect_state'] == 'SETTLED_OK'
+            and validate_model_wire_attempt_receipt(snapshot.get(row['terminal_ref'])) == row['terminal']
+            and row['terminal']['status'] == 'succeeded' and row['terminal']['turn_id'] == child_turn_id
+            and row['terminal']['model_request_id'] == model_id and row['terminal']['attempt_id'] == row['attempt_id']
+            for row in attempts):
+        raise RecognitionConflict('task_search_wire_receipt_missing')
+    return facts
+
+
+def validate_task_search_publication(query, actor_reader, parent, child_turn_id, *, qualification=None):
+    from ..transaction_records import TransactionRecords
+    from .material_origin_readers import qualified_record_read
+    from .shared_search_input import validate_search_publication_sql
+    from .turn_requests import validate_frozen_inputs
+
+    execution = _execution_records(query)
+    if actor_reader is None:
+        if (query.origin_admission is None) != (qualification is None):
+            raise RecognitionConflict('search_execution_owner_changed')
+        validate = qualification._validate if qualification is not None else lambda: None
+        with qualified_record_read(execution, validate=validate) as reader:
+            return validate_task_search_publication(query, reader, parent, child_turn_id, qualification=qualification)
+    actor_reader = TransactionRecords(actor_reader)
+    if _native_search_snapshot(execution, parent['turn_id'], reader=actor_reader).get_request(parent['turn_id']) != parent:
+        raise RecognitionConflict('task_search_parent_changed')
+    facts = task_search_facts(execution, child_turn_id, reader=actor_reader)
+    child = facts['request']
+    project = parent['scope']['project_id']
+    route = query.models.public().get('search', {})
+    if (facts['task_source']['parent_turn_id'] != parent['turn_id'] or child['scope'] != parent['scope']
+            or parent['privacy'].get('allow_remote') is not True or route.get('enabled') is not True
+            or route.get('configured') is not True or not egress_allowed(query.records, query.models, project, 'search')
+            or {name: route.get(name) for name in _ROUTE_FIELDS}
+                != {name: facts['route'][1].get(name) for name in _ROUTE_FIELDS}):
+        raise RecognitionConflict('search_authority_changed')
+    if query.origin_admission is None:
+        if 'search_input' in facts:
+            raise RecognitionConflict('search_execution_owner_changed')
+        validate_frozen_inputs(actor_reader, query.models, child, purpose='search', source_owner=query.records)
+    else:
+        if qualification is None or facts.get('search_input') != facts['task_source']:
+            raise RecognitionConflict('search_execution_owner_changed')
+        from .material_origin_privacy import validate_origin_privacy
+
+        origins = query.origin_admission.restore(child)
+        validate_search_publication_sql(origins, child, qualification, actor_reader)
+        validate_origin_privacy(origins, query.models, project, child['privacy'],
+            purpose='search', selection=origins.auxiliary['selection'], reader=actor_reader)
     return facts
 
 
@@ -131,7 +225,7 @@ def validate_search_binding(query, binding, plan):
 
 
 def search_once(records, models, project, question, *, key, validate_inputs=None,
-                source_query=None, parent=None, number=None):
+                source_query=None, parent=None, number=None, task_source=None):
     if not isinstance(question, str) or not question.strip() or not isinstance(key, str) or not key:
         raise RecognitionConflict('search_identity_invalid')
     public = models.public().get('search', {})
@@ -145,7 +239,17 @@ def search_once(records, models, project, question, *, key, validate_inputs=None
         if records is not source_query.records or models is not source_query.models or project != source_query.origin_admission.lease.project_id:
             raise RecognitionConflict('search_execution_owner_changed')
         execution = _execution_records(source_query)
-    policy = get('search')
+    if task_source is not None:
+        from .task_search_admission import TaskSearchAdmission
+
+        if (type(task_source) is not TaskSearchAdmission or task_source.records is not execution
+                or (question, key) != (task_source.question, task_source.key)
+                or task_source.shared != (source_query is not None)
+                or task_source.request['scope']['project_id'] != project or parent is not None or number is not None):
+            raise RecognitionConflict('task_search_parent_changed')
+        task_source.validate()
+        if task_source.request['privacy'].get('allow_remote') is not True:
+            return None
     identity = {'kind':'web.search', 'project':project, 'key':key, 'purpose':'search'}
     old = (next((row for row in execution.list('v2_memory_turn_keys') if row.payload['identity'] == identity), None)
         if source_query is None else None)
@@ -161,6 +265,8 @@ def search_once(records, models, project, question, *, key, validate_inputs=None
     def validate():
         if validate_inputs is not None:
             validate_inputs()
+        if task_source is not None:
+            task_source.validate()
         current = models.public().get('search', {})
         if (is_private_project(records, project) or current.get('enabled') is not True
                 or current.get('configured') is not True or not egress_allowed(records, models, project, 'search')
@@ -178,18 +284,28 @@ def search_once(records, models, project, question, *, key, validate_inputs=None
 
     def freeze(kind, **values):
         from .turn_requests import freeze_product_turn
-        return freeze_product_turn(kind, text=question, **values)
+        from .policies import override
+
+        if task_source is None:
+            return freeze_product_turn(kind, text=question, **values)
+        with override(search=task_source.request['policy_versions']['search']):
+            return freeze_product_turn(kind, text=question, **values)
 
     if source_query is None:
         turn = MemoryTurn(records, models, kind='web.search', project=project, key=key,
             materials=(), validate=validate, freeze_request=freeze, purpose='search')
     else:
         from .shared_search import SharedSearchTurn
-        turn = SharedSearchTurn(source_query, parent=parent, number=number, question=question, key=key, validate=validate)
+        turn = SharedSearchTurn(source_query, parent=parent, number=number, question=question, key=key,
+            validate=validate, task_source=task_source)
         route = turn.store.get_immutable_payload(turn.turn_id, 'memory-model-route-v1')
         if route is not None:
             expected = {name: route[1].get(name) for name in _ROUTE_FIELDS}
     holder['turn'] = turn
+    if task_source is not None and turn.store.get_immutable_payload(turn.turn_id, _OUTPUT) is not None:
+        facts = task_search_facts(execution, turn.turn_id)
+        if facts['task_source'] != task_source.fact:
+            raise RecognitionConflict('task_search_parent_changed')
     policy = get('search', version=turn.request['policy_versions']['search'])
 
     def invoke(control, current):
@@ -199,6 +315,15 @@ def search_once(records, models, project, question, *, key, validate_inputs=None
                 from .shared_search import stage_search_wire
                 holder['wire'] = True
                 stage_search_wire(turn, control, policy)
+            elif task_source is not None:
+                from .shared_search import freeze_search_wire
+
+                freeze_search_wire(turn, control, policy)
+            if task_source is not None:
+                from .task_search_admission import KIND
+
+                # 原生子任务已受理，先冻结父任务证明，再发出请求。
+                turn.store.get_or_create_immutable_payload(turn.turn_id, KIND, task_source.fact)
             results, metadata = models.search(question, parameters=policy.parameters(),
                 messages_factory=policy.messages, normalize_results=policy.results,
                 validate_current=current, wire_attempt_sink=control)
@@ -564,7 +689,7 @@ def rebind_agentic_search(query, plan, binding):
 
 
 def validate_search_fragments_shape(values, *, project):
-    from .shared_search_input import validate_search_input_value
+    from .task_search_admission import validate_search_input_value
     fields = {'turn_id', 'index', 'project_id', 'namespace', 'source_namespace', 'url', 'title',
               'text', 'windows', 'input_ref', 'output_ref', 'search_input'}
     if not isinstance(values, list):

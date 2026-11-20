@@ -6,7 +6,7 @@ from dataclasses import asdict, replace
 import json
 
 from .context_preparation import prepare_context, pack_part, read_context, adjacent_raw, reduce_summaries, audit_progress
-from .policies import get, override
+from .policies import PINNED_VERSIONS, get, override
 from .policies.context_preparation import ContextPreparationInput, ContextSpan
 from .policies.material_analysis import parse_plan, parse_claims, parse_temporal, parse_synthesis, _record_headers
 from .policies.material_analysis_fallback import parse_focused, parse_review
@@ -27,7 +27,7 @@ def _request(policy, operation, *, title, source, body, reference, input_limit, 
 def _execute(episode, *, source_text, complete, freeze, validate, read_original, workers):
     """同一确定编排用于实际运行和只读重建；不信任旁路自报的stage/coverage。"""
     selected = episode.get('policy_versions', {}).get('material_analysis', '@2')
-    policy, context = get('material_analysis', version=selected), get('context_preparation', version='@1')
+    policy, context = get('material_analysis', version=selected), get('context_preparation', version=PINNED_VERSIONS['context_preparation']['version'])
     if hasattr(policy, 'bind'):
         policy = policy.bind(episode['project_angles'])
     if selected == '@7':

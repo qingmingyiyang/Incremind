@@ -19,7 +19,7 @@ def store_provider_credential(container, provider_id: str, value: str) -> int:
         provider = _provider(container, provider_id)
         secret_ref = f"provider:{provider_id}"
         container.secret_store.set(secret_ref, normalized)
-        if provider["is_active"]:
+        if provider["is_active"] and secret_ref != "provider:openai":
             container.secret_store.set("provider:openai", normalized)
         _invalidate_provider_health(container, provider_id)
         container.invalidate_agent_graph_service()

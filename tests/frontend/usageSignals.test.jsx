@@ -7,15 +7,20 @@ import { CitedAnswer } from '@src/shared/ui/CitedAnswer';
 import { invalidateSignals, sendSignal, signalEpoch } from '@src/shared/signalsApi';
 
 let requests, turn, pending, setting, mode, failSignal, finishDrill, delayedDrill;
+let clipboardDescriptor;
 let sequence=0;
 const settle=()=>act(async()=>{});
 const calls=()=>requests.filter(row=>row.path==='/api/v2/signals');
 beforeEach(()=>{
  invalidateSignals(true); localStorage.clear(); sessionStorage.clear(); requests=[]; mode='desktop'; failSignal=false; delayedDrill=false;
  pending={id:`candidate-${++sequence}`,revision:2,kind:'candidate',state:'pending',text:'待确认内容',source_count:1,conditions:[],related:[],document_ids:[]};
- turn={id:`turn-${sequence}`,thread_id:'thread-1',intent:'ask',user_text:'问题',receipt:{ask:{answer:'第一段[3]，保留[9]。第二段【3】。',citations:[{n:3,layer:'source',id:'source-1',title:'原文',quote:'证据'}],layers:{source:1}}}};
+ turn={id:`turn-${sequence}`,thread_id:'thread-1',scope_kind:'personal',intent:'ask',user_text:'问题',receipt:{ask:{answer:'第一段[3]，保留[9]。第二段【3】。',citations:[{n:3,layer:'source',id:'source-1',title:'原文',quote:'证据'}],layers:{source:1}}}};
  setting={enabled:true,count:5,retention_days:180,cleared_at:null,revision:1};
- vi.stubGlobal('navigator',Object.assign(Object.create(navigator),{clipboard:{writeText:vi.fn(async()=>{})}}));
+ clipboardDescriptor=Object.getOwnPropertyDescriptor(navigator,'clipboard');
+ Object.defineProperty(navigator,'clipboard',{
+  configurable:true,
+  value:{writeText:vi.fn(async()=>{})},
+ });
  vi.stubGlobal('fetch',vi.fn(async(url,options={})=>{
   const parsed=new URL(String(url),'http://localhost'),path=parsed.pathname,body=options.body?JSON.parse(options.body):undefined;
   requests.push({path,body,options});
@@ -26,8 +31,8 @@ beforeEach(()=>{
    value=setting;
   } else if(path==='/api/v2/settings/signals/clear'){setting={...setting,count:0,revision:setting.revision+1,cleared_at:'2026-10-06T12:00:00Z'};value={cleared:5};}
   else if(path==='/api/v2/devices')value={mode,items:[]};
-  else if(path.includes('/threads/'))value={id:'thread-1',turns:[turn]};
-  else if(path.endsWith('/threads'))value={items:[{id:'thread-1',title:'对话'}]};
+  else if(path.includes('/threads/'))value={id:'thread-1',scope_kind:'personal',turns:[turn]};
+  else if(path.endsWith('/threads'))value={items:[{id:'thread-1',title:'对话'},{id:'thread-earlier',title:'较早的对话'}]};
   else if(path.endsWith('/insights'))value={items:[pending],counts:{pending:1}};
   else if(path.endsWith('/drill')){
    value={insight:pending,grown:[],documents:[],sources:[],note:null,summary:null};
@@ -36,10 +41,19 @@ beforeEach(()=>{
   return {ok:true,status:200,json:async()=>value};
  }));
 });
-afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();document.getSelection()?.removeAllRanges();});
+afterEach(()=>{
+ cleanup();vi.useRealTimers();vi.unstubAllGlobals();document.getSelection()?.removeAllRanges();
+ if(clipboardDescriptor) Object.defineProperty(navigator,'clipboard',clipboardDescriptor);
+ else delete navigator.clipboard;
+});
+
+it('keeps the real navigator while configuring clipboard', () => {
+ expect(navigator).toBeInstanceOf(Navigator);
+ expect(typeof navigator.userAgent).toBe('string');
+});
 
 it('copies only answer text without recognized marks and echoes check for 1.5 seconds despite signal failure',async()=>{
- failSignal=true;render(<Workbench projectId="alpha"/>);await settle();
+ failSignal=true;render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();
  vi.useFakeTimers();fireEvent.click(screen.getByRole('button',{name:'复制回答'}));await settle();
  expect(navigator.clipboard.writeText).toHaveBeenCalledWith('第一段，保留[9]。第二段。');
  expect(screen.getByRole('button',{name:'复制回答'}).querySelector('[data-icon=check]')).toBeInTheDocument();
@@ -50,7 +64,7 @@ it('copies only answer text without recognized marks and echoes check for 1.5 se
 });
 
 it('copies an actual partial answer selection without superscripts and emits only one copy event',async()=>{
- render(<Workbench projectId="alpha"/>);await settle();
+ render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();
  const answer=document.querySelector('.ui-cited-answer'),range=document.createRange();
  range.setStart(answer.firstChild,1);range.setEnd(answer.childNodes[2],3);document.getSelection().addRange(range);
  const setData=vi.fn();fireEvent.copy(answer,{clipboardData:{setData}});fireEvent.copy(answer,{clipboardData:{setData}});await settle();
@@ -66,7 +80,7 @@ it('does not intercept copying with no selected answer or a selection spanning o
 });
 
 it('records view only after the Library pending focus has actually opened and does not count active rows',async()=>{
- render(<Library projectId="alpha" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
+ render(<Library projectId="alpha" initialFilter="pending" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
  fireEvent.click(screen.getByRole('button',{name:'待确认内容'}));await settle();
  expect(screen.getByRole('dialog',{name:'认识'})).toHaveTextContent('待确认内容');
  expect(calls()).toHaveLength(1);expect(calls()[0].body).toMatchObject({kind:'view',project_id:'alpha',object:{kind:'insight',id:pending.id,revision:2}});
@@ -75,7 +89,7 @@ it('records view only after the Library pending focus has actually opened and do
 });
 
 it('never records a late Library drill after changing scope',async()=>{
- delayedDrill=true;const app=render(<Library projectId="alpha" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
+ delayedDrill=true;const app=render(<Library projectId="alpha" initialFilter="pending" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
  fireEvent.click(screen.getByRole('button',{name:'待确认内容'}));await settle();
  app.rerender(<Library projectId="beta" projects={[{id:'beta',scenes:[]}]}/>);await settle();await act(async()=>finishDrill());
  expect(calls()).toHaveLength(0);expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -83,7 +97,7 @@ it('never records a late Library drill after changing scope',async()=>{
 
 it('opens a real pending memory receipt chip without confirming it and records view from its returned identity',async()=>{
  turn={...turn,intent:'remember',receipt:{remember:{state:'done',title:'材料',progress:{},insights:[pending],related:[]}}};
- render(<Workbench projectId="alpha"/>);await settle();
+ render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();
  fireEvent.click(screen.getByRole('button',{name:'打开认识 待确认内容'}));await settle();
  expect(screen.getByRole('dialog',{name:'认识'})).toHaveTextContent('待确认内容');
  expect(calls()).toHaveLength(1);expect(calls()[0].body).toMatchObject({kind:'view',object:{id:pending.id,revision:2}});
@@ -105,13 +119,13 @@ it('renders usage count and server-only tooltip then performs CAS toggle and two
 
 it('does not resurrect a delayed clipboard signal after clear while preserving the copy itself',async()=>{
  let finish; navigator.clipboard.writeText.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
- render(<Workbench projectId="alpha"/>);await settle();fireEvent.click(screen.getByRole('button',{name:'复制回答'}));
+ render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();fireEvent.click(screen.getByRole('button',{name:'复制回答'}));
  invalidateSignals();await act(async()=>finish());expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
  expect(calls()).toHaveLength(0);expect(screen.getByRole('button',{name:'复制回答'}).querySelector('[data-icon=check]')).toBeInTheDocument();
 });
 
 it('drops view after an in-flight pending drill crosses a clear epoch',async()=>{
- delayedDrill=true;render(<Library projectId="alpha" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
+ delayedDrill=true;render(<Library projectId="alpha" initialFilter="pending" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
  fireEvent.click(screen.getByRole('button',{name:'待确认内容'}));invalidateSignals();await act(async()=>finishDrill());
  expect(screen.getByRole('dialog',{name:'认识'})).toHaveTextContent('待确认内容');expect(calls()).toHaveLength(0);
 });
@@ -119,7 +133,7 @@ it('drops view after an in-flight pending drill crosses a clear epoch',async()=>
 it('never queues or retries signals and aborts prior fetch on disabling usage records',async()=>{
  const original=fetch.getMockImplementation();let signal;
  fetch.mockImplementation((url,options)=>String(url).endsWith('/api/v2/signals')?new Promise(()=>{signal=options.signal;}):original(url,options));
- const captured=signalEpoch();sendSignal({kind:'copy',project_id:'alpha',turn_id:turn.id});expect(signal.aborted).toBe(false);
+ const captured=signalEpoch();sendSignal({kind:'copy',project_id:'alpha',turn_id:turn.id});await settle();expect(signal.aborted).toBe(false);
  invalidateSignals(false);expect(signal.aborted).toBe(true);
  sendSignal({kind:'copy',project_id:'alpha',turn_id:'other'},captured);expect(fetch.mock.calls.filter(([url])=>String(url).endsWith('/api/v2/signals'))).toHaveLength(1);
  await settle();expect(fetch.mock.calls.filter(([url])=>String(url).endsWith('/api/v2/signals'))).toHaveLength(1);
@@ -127,20 +141,20 @@ it('never queues or retries signals and aborts prior fetch on disabling usage re
 
 it('does not count failed pending Library opens',async()=>{
  const original=fetch.getMockImplementation();fetch.mockImplementation((url,options)=>String(url).includes('/drill?')?Promise.reject(new Error('synthetic drill failed')):original(url,options));
- render(<Library projectId="alpha" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
+ render(<Library projectId="alpha" initialFilter="pending" projects={[{id:'alpha',scenes:[]}]}/>);await settle();
  fireEvent.click(screen.getByRole('button',{name:'待确认内容'}));await settle();expect(calls()).toHaveLength(0);expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
 it('does not count late receipt focus responses in another project',async()=>{
  turn={...turn,intent:'remember',receipt:{remember:{state:'done',title:'材料',progress:{},insights:[pending],related:[]}}};
- delayedDrill=true;const app=render(<Workbench projectId="alpha"/>);await settle();
+ delayedDrill=true;const app=render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();
  fireEvent.click(screen.getByRole('button',{name:'打开认识 待确认内容'}));app.rerender(<Workbench projectId="beta"/>);await settle();await act(async()=>finishDrill());
  expect(calls()).toHaveLength(0);expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
 it('does not count an active object returned to a pending receipt opener',async()=>{
  turn={...turn,intent:'remember',receipt:{remember:{state:'done',title:'材料',progress:{},insights:[pending],related:[]}}};
- render(<Workbench projectId="alpha"/>);await settle();pending={...pending,state:'active'};
+ render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();pending={...pending,state:'active'};
  fireEvent.click(screen.getByRole('button',{name:'打开认识 待确认内容'}));await settle();expect(calls()).toHaveLength(0);
  expect(screen.getByRole('dialog',{name:'认识'})).toBeInTheDocument();
 });
@@ -148,7 +162,7 @@ it('does not count an active object returned to a pending receipt opener',async(
 it('never records a failed receipt focus and keeps original confirmation actions available',async()=>{
  turn={...turn,intent:'remember',receipt:{remember:{state:'done',title:'材料',progress:{},insights:[pending],related:[]}}};
  const original=fetch.getMockImplementation();fetch.mockImplementation((url,options)=>String(url).includes('/drill?')?Promise.reject(new Error('synthetic drill failed')):original(url,options));
- render(<Workbench projectId="alpha"/>);await settle();fireEvent.click(screen.getByRole('button',{name:'打开认识 待确认内容'}));await settle();
+ render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();fireEvent.click(screen.getByRole('button',{name:'打开认识 待确认内容'}));await settle();
  expect(calls()).toHaveLength(0);expect(screen.getByRole('button',{name:'确认'})).toBeInTheDocument();expect(screen.getByRole('button',{name:'丢弃'})).toBeInTheDocument();
 });
 
@@ -159,7 +173,7 @@ it('restores failed optimistic closing after settings unmount without suppressin
   ?new Promise((resolve,reject)=>{rejectPatch=reject;}):original(url,options));
  const settings=render(<SettingsData projectId="alpha"/>);await settle();fireEvent.click(screen.getByRole('switch',{name:'使用记录'}));
  settings.unmount();await act(async()=>rejectPatch(new Error('synthetic patch failure')));
- render(<Workbench projectId="alpha"/>);await settle();fireEvent.click(screen.getByRole('button',{name:'复制回答'}));await settle();
+ render(<Workbench projectId="alpha" threadId="thread-1"/>);await settle();fireEvent.click(screen.getByRole('button',{name:'复制回答'}));await settle();
  expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);expect(setting.enabled).toBe(true);expect(calls()).toHaveLength(1);
 });
 

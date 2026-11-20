@@ -1,5 +1,5 @@
 import { productFetch } from './api/deviceTransport';
-import { libraryBackendUrl } from '../features/rebuild/libraryOverviewTransport';
+import { libraryBackendUrl } from './api/libraryOverviewTransport';
 
 let epoch = 0;
 let enabled = true;

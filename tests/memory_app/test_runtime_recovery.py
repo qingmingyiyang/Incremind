@@ -4,6 +4,8 @@ import os
 import secrets
 import shutil
 import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import closing
 from dataclasses import replace
@@ -19,12 +21,14 @@ from backend.memory_app.runtime_recovery import (
     adopt_prepared_runtime,
     load_runtime_recovery_operation,
     prepare_runtime_recovery,
+    prune_runtime_automatic_backups,
 )
 from backend.shared.deployment import runtime_backup_roots
 from backend.vault_recovery_cli import main as recovery_cli_main
 from core.storage_provider.vault_backup_restore import create_vault_backup, fingerprint_vault_root
 from core.storage_provider.vault_operational_recovery import (
     VaultOperationalRecoveryError,
+    _OperationLease,
     _write_operation,
     load_vault_recovery_operation,
     prepare_vault_recovery,
@@ -70,6 +74,66 @@ def ui_factory(tmp_path_factory, monkeypatch):
 def _configure_root(root):
     (root / 'config').mkdir(parents=True)
     shutil.copyfile('config/settings.toml.example', root / 'config' / 'settings.toml')
+
+
+def test_automatic_backup_retention_counts_active_runtime_restore_source(tmp_path):
+    root = _runtime(tmp_path / 'runtime')
+    working, backups, operations = runtime_backup_roots(root)
+    automatic = [backup_runtime(root, backups, snapshot_id=f'snap-auto-202610{day:02d}',
+        automatic=True, job_id=f'2026-10-{day:02d}') for day in range(1, 9)]
+    manual = backup_runtime(root, backups, snapshot_id='snap-manual')
+    source = automatic[0]
+    prepared = prepare_runtime_recovery(snapshot_root=source.snapshot_root, active_root=root,
+        operations_root=operations, operation_id='restore-retention',
+        expected_source_fingerprint=fingerprint_runtime_restore_source(root))
+    assert prepared.state == 'prepared'
+
+    with _OperationLease(prepared, operations, lock_root=root):
+        prune_runtime_automatic_backups(root)
+        assert all(snapshot.snapshot_root.is_dir() for snapshot in automatic)
+
+    prune_runtime_automatic_backups(root)
+
+    assert {path.name for path in backups.iterdir()} == {
+        source.snapshot_id, manual.snapshot_id, *(snapshot.snapshot_id for snapshot in automatic[2:]),
+    }
+    assert adopt_prepared_runtime(operations_root=operations, operation_id=prepared.operation_id,
+        working_root=working, application_offline=True).state == 'adopted'
+    newest = backup_runtime(root, backups, snapshot_id='snap-auto-20261009',
+        automatic=True, job_id='2026-10-09')
+    prune_runtime_automatic_backups(root)
+
+    assert {path.name for path in backups.iterdir()} == {
+        manual.snapshot_id, newest.snapshot_id, *(snapshot.snapshot_id for snapshot in automatic[2:]),
+    }
+
+
+def test_startup_reconciles_dead_automatic_backup_retention_lease(tmp_path, capsys):
+    root = _runtime(tmp_path / 'runtime')
+    working, _, _ = runtime_backup_roots(root)
+    lease = root / '.chriptmas-vault-recovery.lock'
+    arguments = ['--working-root', str(working), '--recover-pending']
+    program = ('from pathlib import Path; import os, sys; '
+        'from core.storage_provider.vault_operational_recovery import _OperationLease\n'
+        'with _OperationLease.for_retention(Path(sys.argv[1])):\n'
+        '    print("ready", flush=True)\n'
+        '    sys.stdin.buffer.read(1)\n'
+        '    os._exit(1)\n')
+    with subprocess.Popen([sys.executable, '-c', program, str(root)],
+            env={**os.environ, 'PYTHONPATH': str(Path('src').resolve())},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        try:
+            assert child.stdout.readline().rstrip(b'\r\n') == b'ready'
+            assert lease.is_file()
+            assert recovery_cli_main(arguments) == 2
+            assert lease.is_file()
+        finally:
+            child.stdin.close()
+            assert child.wait(timeout=10) == 1
+    assert lease.is_file()
+    assert recovery_cli_main(arguments) == 0
+    assert json.loads(capsys.readouterr().out) == {'status': 'reconciled', 'operations': []}
+    assert not lease.exists()
 
 
 def test_runtime_restore_prepares_a_new_root_then_adopts_all_data_and_preserves_original(tmp_path, capsys):

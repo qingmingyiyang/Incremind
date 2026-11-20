@@ -164,28 +164,29 @@ class SignalReviews:
         if not initial['enabled']:
             return {'items':[]}
         candidates = self._candidates(project, clock)
-        prior = self.records.read(REVIEWS, project)
-        old = {item['review_key']:item for item in prior.payload['items']} if prior else {}
-        decisions = {row.payload['review_key'] for row in self.records.list(DECISIONS)}
-        items = []
-        for candidate in candidates:
-            candidate['settings_revision'] = settings_revision
-            candidate['policy'] = version('review')
-            previous = old.get(candidate['review_key'])
-            if previous:
-                candidate['created_at'] = previous['created_at']
-                candidate['id'] = previous['id']
-                candidate['revision'] = previous['revision'] + int(any(previous.get(k)!=candidate[k] for k in ('guards','strength','object','settings_revision','policy')))
-            else:
-                candidate.update(id='review-'+uuid4().hex,revision=1,created_at=clock.isoformat())
-            items.append(candidate)
-        # Keep disappeared/expired identities so GET cannot refresh their lifetime.
-        selected = get('review')(items,now=clock,dismissed=decisions,enabled=initial['enabled'])
-        merged = {**old, **{item['review_key']:item for item in selected}}
-        payload = {'items':list(merged.values()),'settings_revision':settings_revision}
         with self.records.begin() as tx:
-            if SignalService._settings(tx) != (initial, settings_revision) or tx.read(REVIEWS,project) != prior:
+            if SignalService._settings(tx) != (initial, settings_revision):
                 raise SQLiteUnitOfWorkConflict('signal_reviews_changed')
+            # 同一写事务读取并更新投影，使并发 GET 共用既有身份及修订。
+            prior = tx.read(REVIEWS, project)
+            old = {item['review_key']:item for item in prior.payload['items']} if prior else {}
+            decisions = {row.payload['review_key'] for row in tx.list(DECISIONS)}
+            items = []
+            for candidate in candidates:
+                candidate['settings_revision'] = settings_revision
+                candidate['policy'] = version('review')
+                previous = old.get(candidate['review_key'])
+                if previous:
+                    candidate['created_at'] = previous['created_at']
+                    candidate['id'] = previous['id']
+                    candidate['revision'] = previous['revision'] + int(any(previous.get(k)!=candidate[k] for k in ('guards','strength','object','settings_revision','policy')))
+                else:
+                    candidate.update(id='review-'+uuid4().hex,revision=1,created_at=clock.isoformat())
+                items.append(candidate)
+            # 保留已消失或过期的身份，读取时不刷新其有效期。
+            selected = get('review')(items,now=clock,dismissed=decisions,enabled=initial['enabled'])
+            merged = {**old, **{item['review_key']:item for item in selected}}
+            payload = {'items':list(merged.values()),'settings_revision':settings_revision}
             if prior is None or prior.payload != payload:
                 tx.put(REVIEWS,project,payload,expected_revision=prior.revision if prior else 0)
             tx.commit()

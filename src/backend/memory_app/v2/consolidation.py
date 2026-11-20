@@ -10,7 +10,7 @@ from .policies import get, override
 from .policies.pipelines import versions_for_turn
 from dataclasses import dataclass
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,6 +32,11 @@ from .transaction_records import TransactionRecords
 
 _LOGGER = logging.getLogger(__name__)
 DUPLICATE_THRESHOLD = 0.9
+RUNS = 'v2_consolidation_runs'
+
+
+def project_run_key(date, project_id):
+    return f'{date}-{uuid5(NAMESPACE_URL, "incremind:consolidation:" + project_id).hex}'
 
 
 class PatternOutput(BaseModel):
@@ -77,13 +82,25 @@ class Consolidation:
         self.links = InsightLinks(records, service, models, maintenance_guard=self._owns_run)
         self._execution_lock = RLock()
 
+    def _live(self, row):
+        return row is not None and row.payload.get('status') == 'running' and (
+            self.now() - timestamp(row.payload.get('started_at'), self.now())).total_seconds() < 600
+
+    def _occupied(self, row):
+        return row is not None and (row.payload.get('status') in {'completed', 'partial'} or self._live(row))
+
+    def _fence_expired_legacy(self, tx, row):
+        if row is not None and row.payload.get('status') == 'running':
+            tx.put(RUNS, row.object_id, {**row.payload, 'status': 'failed'}, expected_revision=row.revision)
+            self._fence_jobs(tx, row.object_id)
+
     def status(self, project_id):
         from .learning_events import COLLECTION
         state = self.records.read(COLLECTION, project_id)
         date = self.now().date().isoformat()
-        run = self.records.read('v2_consolidation_runs', date)
-        running = run is not None and run.payload.get('status') == 'running'
-        live = running and (self.now() - timestamp(run.payload.get('started_at'), self.now())).total_seconds() < 600
+        legacy = self.records.read(RUNS, date)
+        run = legacy if self._occupied(legacy) else self.records.read(RUNS, project_run_key(date, project_id))
+        live = self._live(run)
         job = next((row for row in self.records.list('v2_consolidation_jobs')
                     if row.payload.get('date') == date and row.payload.get('project_id') == project_id
                     and row.payload.get('status') == 'running' and live), None)
@@ -93,21 +110,22 @@ class Consolidation:
 
     def request(self, project_id, submit):
         date = self.now().date().isoformat()
+        key = project_run_key(date, project_id)
         with self.records.begin() as tx:
-            prior = tx.read('v2_consolidation_runs', date)
-            if prior is not None:
-                live = prior.payload.get('status') == 'running' and (
-                    self.now() - timestamp(prior.payload.get('started_at'), self.now())).total_seconds() < 600
-                if live:
+            prior = tx.read(RUNS, key)
+            legacy = tx.read(RUNS, date)
+            active = legacy if self._occupied(legacy) else prior
+            if self._occupied(active):
+                if self._live(active):
                     own = next((row for row in tx.list('v2_consolidation_jobs') if row.payload.get('date') == date
                                 and row.payload.get('project_id') == project_id and row.payload.get('status') == 'running'), None)
                     if own:
                         return {'job_id': own.object_id}
-                if live or prior.payload.get('status') in {'completed', 'partial'}:
-                    raise HTTPException(409, 'consolidate_limit')
+                raise HTTPException(409, 'consolidate_limit')
             now = self.now().isoformat()
-            self._fence_jobs(tx, date)
-            reservation = tx.put('v2_consolidation_runs', date, {'status': 'running', 'started_at': now},
+            self._fence_expired_legacy(tx, legacy)
+            self._fence_jobs(tx, date, project_id)
+            reservation = tx.put(RUNS, key, {'status': 'running', 'started_at': now},
                                  expected_revision=prior.revision if prior else 0)
             identity = 'consolidation-' + uuid4().hex
             tx.put('v2_consolidation_jobs', identity, {'date': date, 'project_id': project_id,
@@ -120,9 +138,10 @@ class Consolidation:
         submit(execute)
         return {'job_id': identity}
 
-    def _fence_jobs(self, tx, date):
+    def _fence_jobs(self, tx, date, project_id=None):
         for job in tx.list('v2_consolidation_jobs'):
-            if job.payload.get('date') == date and job.payload.get('status') == 'running':
+            if (job.payload.get('date') == date and (project_id is None or job.payload.get('project_id') == project_id)
+                    and job.payload.get('status') == 'running'):
                 tx.put('v2_consolidation_jobs', job.object_id,
                        {**job.payload, 'status': 'failed', 'updated_at': self.now().isoformat()}, expected_revision=job.revision)
 
@@ -177,7 +196,9 @@ class Consolidation:
             projects.add(project)
         selected = set()
         for collection, kind in (("recognition_candidates", "candidate"), ("recognitions", "recognition")):
-            for row in self.records.list(collection):
+            records = (self.records.list(collection) if project_id is None
+                       else self.records.list_matching(collection, project_id=project_id))
+            for row in records:
                 p = row.payload
                 project = p.get("project_id")
                 if (
@@ -267,22 +288,22 @@ class Consolidation:
 
     def _owns_run(self, reader):
         if hasattr(self, "_reservation"):
-            date, record = self._reservation
-            if reader.read("v2_consolidation_runs", date) != record:
+            key, record = self._reservation
+            if reader.read(RUNS, key) != record:
                 raise RecognitionConflict("consolidation_run_taken_over")
 
     def _renew(self):
-        date, previous = self._reservation
+        key, previous = self._reservation
         with self.records.begin() as tx:
             self._owns_run(tx)
             record = tx.put(
-                "v2_consolidation_runs",
-                date,
+                RUNS,
+                key,
                 {**previous.payload, "started_at": self.now().isoformat()},
                 expected_revision=previous.revision,
             )
             tx.commit()
-        self._reservation = date, record
+        self._reservation = key, record
 
     def _validate(self, rows):
         self._owns_run(self.records)
@@ -632,39 +653,68 @@ class Consolidation:
         with self._execution_lock, override(**versions_for_turn('memory.consolidate')):
             return get('consolidate')(self._run, **({'project_id': project_id} if project_id is not None else {}))
 
+    def _pending_projects(self, use_corrections):
+        projects = {document.get('project_id') for document in self.documents.list()}
+        collections = ['recognitions', 'recognition_candidates']
+        if use_corrections:
+            from .consolidation_events import OUTCOMES
+            from .learning_events import _signal_decision_project
+            collections.extend(('v2_correction_events', OUTCOMES))
+            projects.update(_signal_decision_project(self.records, row.payload)
+                            for row in self.records.list('v2_signal_decisions'))
+            if self.steer_learning is not None:
+                from .steer_learning import COLLECTION
+                projects.update(self.steer_learning.pending_projects())
+                collections.append(COLLECTION)
+        for collection in collections:
+            projects.update(row.payload.get('project_id') for row in self.records.list(collection))
+        return sorted(project for project in projects if project and not is_private_project(self.records, project))
+
     def _run(self, project_id=None, *, use_corrections=False, reserved=None):
         started, date = time.monotonic(), self.now().date().isoformat()
-        prior = self.records.read("v2_consolidation_runs", date)
-
-        def reusable(row):
-            if row is None or row.payload.get("status") == "failed":
-                return True
-            return (
-                row.payload.get("status") == "running"
-                and (self.now() - timestamp(row.payload.get("started_at"), self.now())).total_seconds() >= 600
-            )
-
-        if reserved is None and not reusable(prior):
-            return {"processed": 0, "new_suggestions": 0, "replayed": True}
+        if project_id is None:
+            totals = {'processed': 0, 'new_suggestions': 0, 'failed_groups': 0}
+            replayed = True
+            failures = []
+            for project in self._pending_projects(use_corrections):
+                try:
+                    result = self._run(project, use_corrections=use_corrections)
+                except Exception as error:
+                    failures.append(error)
+                    continue
+                replayed = replayed and result.get('replayed') is True
+                for field in totals:
+                    totals[field] += result.get(field, 0)
+            if failures:
+                raise failures[0]
+            if replayed:
+                return {'processed': 0, 'new_suggestions': 0, 'replayed': True}
+            return {**totals, 'status': 'partial' if totals['failed_groups'] else 'completed',
+                    'elapsed_seconds': round(time.monotonic() - started, 3)}
+        if reserved is not None and reserved[0] != date:
+            self._expire_reservation(project_id, reserved)
+            raise RecognitionConflict('consolidation_run_taken_over')
+        key = project_run_key(date, project_id)
         with self.records.begin() as tx:
-            current = tx.read("v2_consolidation_runs", date)
+            current = tx.read(RUNS, key)
+            legacy = tx.read(RUNS, date)
             if reserved is not None:
-                if reserved[0] != date or current != reserved[1]:
+                if current != reserved[1]:
                     raise RecognitionConflict('consolidation_run_taken_over')
                 reservation = current
-            elif current != prior or not reusable(current):
+            elif self._occupied(legacy) or self._occupied(current):
                 return {"processed": 0, "new_suggestions": 0, "replayed": True}
             else:
-                if use_corrections:
-                    self._fence_jobs(tx, date)
+                self._fence_expired_legacy(tx, legacy)
+                self._fence_jobs(tx, date, project_id)
                 reservation = tx.put(
-                    "v2_consolidation_runs",
-                    date,
+                    RUNS,
+                    key,
                     {"status": "running", "started_at": self.now().isoformat()},
                     expected_revision=current.revision if current else 0,
                 )
             tx.commit()
-        self._reservation = date, reservation
+        self._reservation = key, reservation
         try:
             qualified, reviewed, steered = {}, {}, {}
             if use_corrections:
@@ -672,8 +722,7 @@ class Consolidation:
                 config = self.models.public().get('generation', {}) if self.models else {}
                 local = bool(config.get('configured') and config.get('enabled') is not False and
                     urlsplit(str(config.get('base_url', ''))).hostname in {'localhost', '127.0.0.1', '::1'})
-                projects = {row.payload.get('project_id') for row in self.records.list(OUTCOMES)
-                    if row.payload.get('project_id') and (project_id is None or row.payload['project_id'] == project_id)}
+                projects = {project_id} if self.records.list_matching(OUTCOMES, project_id=project_id) else set()
                 qualified = {project: consumer_outcomes(self.records, project,
                     now=self.now().isoformat(), local_only=local) for project in projects}
                 from .learning_events import _signal_decision_project
@@ -686,16 +735,14 @@ class Consolidation:
                 if self.steer_learning is not None:
                     from .consolidation_events import steers
                     from .steer_learning import COLLECTION as STEERS
-                    steer_projects = {row.payload['project_id'] for row in self.records.list(STEERS)
-                        if project_id is None or row.payload.get('project_id') == project_id}
+                    steer_projects = {project_id} if self.records.list_matching(STEERS, project_id=project_id) else set()
                     for project in steer_projects:
                         self.steer_learning.observe_events(project, local_only=local)
                         steered[project] = steers(self.steer_learning, project, local_only=local)
             outcome_documents = {root['id'] for events in qualified.values() for event in events for root in event['_roots']}
             rows = self._collect(project_id, outcome_documents=outcome_documents)
             new, failed = 0, 0
-            event_projects = {row.payload.get('project_id') for row in self.records.list('v2_correction_events')
-                              if row.payload.get('project_id') and (project_id is None or row.payload['project_id'] == project_id)} | {
+            event_projects = {row.payload['project_id'] for row in self.records.list_matching('v2_correction_events', project_id=project_id)} | {
                                   project for project, events in (*qualified.items(), *reviewed.items(), *steered.items()) if events} if use_corrections else set()
             if use_corrections and self.steer_learning is not None:
                 event_projects.update(project for project in self.steer_learning.pending_projects()
@@ -772,11 +819,11 @@ class Consolidation:
                     _LOGGER.warning("consolidation_overview_failed exception_type=%s", type(error).__name__)
         except Exception as error:
             with self.records.begin() as tx:
-                current = tx.read("v2_consolidation_runs", date)
+                current = tx.read(RUNS, key)
                 if current == self._reservation[1]:
                     tx.put(
-                        "v2_consolidation_runs",
-                        date,
+                        RUNS,
+                        key,
                         {"status": "failed", "exception_type": type(error).__name__},
                         expected_revision=current.revision,
                     )
@@ -795,9 +842,9 @@ class Consolidation:
             "status": "partial" if failed else "completed",
         }
         with self.records.begin() as tx:
-            if tx.read("v2_consolidation_runs", date) != self._reservation[1]:
+            if tx.read(RUNS, key) != self._reservation[1]:
                 raise RecognitionConflict("consolidation_run_changed")
-            tx.put("v2_consolidation_runs", date, payload, expected_revision=self._reservation[1].revision)
+            tx.put(RUNS, key, payload, expected_revision=self._reservation[1].revision)
             if reserved is not None:
                 job = tx.read('v2_consolidation_jobs', reserved[2])
                 tx.put('v2_consolidation_jobs', job.object_id,
@@ -817,6 +864,20 @@ class Consolidation:
                     complete_in_transaction(tx, project, clock_sample=clock_sample, steer_learning=self.steer_learning)
             tx.commit()
         return payload
+
+    def _expire_reservation(self, project_id, reserved):
+        date, reservation, identity = reserved
+        key = project_run_key(date, project_id)
+        with self.records.begin() as tx:
+            current = tx.read(RUNS, key)
+            job = tx.read('v2_consolidation_jobs', identity)
+            if current != reservation or job is None or job.payload.get('status') != 'running':
+                return
+            tx.put(RUNS, key, {**current.payload, 'status': 'failed'}, expected_revision=current.revision)
+            tx.put('v2_consolidation_jobs', identity,
+                   {**job.payload, 'status': 'failed', 'updated_at': self.now().isoformat()},
+                   expected_revision=job.revision)
+            tx.commit()
 
 
 def install_consolidation_routes(application, *, records, consolidation=None):

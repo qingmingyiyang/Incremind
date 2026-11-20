@@ -69,10 +69,7 @@ export function useExternalExecutor(projectId, { enabled = true } = {}) {
   };
 }
 
-export function ExternalExecutorButton({ value = 'builtin', onOpen, disabled, unavailable }) {
-  return <button type="button" className="workbench-executor" aria-label={`执行者 ${EXECUTOR_LABELS[value] || '内置'}`}
-    title={unavailable ? '执行者不可用 · 重新选择' : '本次干活的执行者，也可以输入 @'} disabled={disabled} onClick={onOpen}>@{EXECUTOR_LABELS[value] || '内置'}{unavailable && ' · 待选择'}</button>;
-}
+// 执行者选择从输入框的 / 菜单或输入 @ 打开，选中的执行者显示在发送范围一行
 export function ExternalExecutorPicker({ value, plugins, loading, error, onChange, onClose, onRetry, onSettings }) {
   const available = (plugins || []).filter(runnablePlugin);
   return <FocusPanel title="执行者" onClose={onClose}>

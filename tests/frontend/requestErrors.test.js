@@ -1,7 +1,7 @@
 import { recognitionApi } from '@src/shared/api/recognitionApi';
 import { subscriptionRequest } from '@src/shared/ui/subscriptionApi';
 import { createCompanionApi } from '@src/features/companion/companionApi';
-import { loadCloudAsrProviderSettings } from '@src/features/rebuild/rebuildSettingsApi';
+import { loadCloudAsrProviderSettings } from '@src/features/settings/rebuildSettingsApi';
 import { afterEach, expect, it, vi } from 'vitest';
 import { libraryApi } from '@src/features/library/libraryApi';
 import { workbenchApi } from '@src/features/workbench/workbenchApi';

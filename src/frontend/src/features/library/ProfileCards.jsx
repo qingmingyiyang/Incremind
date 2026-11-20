@@ -1,7 +1,7 @@
 import { Icon, StatusDot } from '../../shared/ui';
 import { insightUsageCount } from './reviewShortcuts';
 
-export function ProfileCards({ items, busy, onEdit, onOpen, onForget, onAdd }) {
+export function ProfileCards({ items, busy, onEdit, onOpen, onForget, onAdd, trailing }) {
   const pending = items.filter(item => item.state === 'pending');
   const groups = new Map();
   for (const item of items.filter(item => item.state !== 'pending')) {
@@ -19,10 +19,11 @@ export function ProfileCards({ items, busy, onEdit, onOpen, onForget, onAdd }) {
     </div>)}</section>}
     <div className="library-profile-grid">{Array.from(groups, ([name, rows]) => <section className="library-profile-card" key={name} aria-label={name}>
       <h2>{name}<span className="library-meta">{rows.filter(row => row.state !== 'forgotten').length}</span></h2>
-      {rows.map(item => <div className={`library-profile-row ${item.state === 'forgotten' ? 'is-forgotten' : ''}`} key={item.id}>
+      {rows.map(item => <div data-user-content="" className={`library-profile-row ${item.state === 'forgotten' ? 'is-forgotten' : ''}`} key={item.id}>
         <StatusDot state={item.state === 'forgotten' ? 'forgotten-user' : item.state === 'stale' ? 'unverified' : 'done'}/>
         <button type="button" className="library-profile-text" title={item.state === 'active' && item.can_edit_insight !== false ? '点一下改' : '打开认识'} disabled={busy} onClick={() => item.state === 'active' && item.can_edit_insight !== false ? onEdit(item) : onOpen(item)}>{item.text}</button>
         <span className="library-meta">使用 {insightUsageCount(item) ?? '—'}</span>
+        {trailing?.(item)}
         {item.kind === 'recognition' && ['active', 'forgotten'].includes(item.state) && <button type="button" className="library-profile-icon" disabled={busy} aria-label={`${item.state === 'forgotten' ? '恢复' : '遗忘'} ${item.text}`} title={item.state === 'forgotten' ? '恢复' : '遗忘'} onClick={() => onForget(item, item.state !== 'forgotten')}><Icon name={item.state === 'forgotten' ? 'review-reask' : 'review-unused'} size={16}/></button>}
       </div>)}
       <button type="button" className="library-profile-add" disabled={busy || !onAdd} onClick={() => onAdd(name)}><Icon name="plus" size={16}/>补一条</button>
